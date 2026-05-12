@@ -19,7 +19,7 @@ A Chrome extension that lets Magic: The Gathering players collect cards from pop
 - **Mass entry export** — copies your list in Mana Pool format and auto-pastes into manapool.com/add-deck
 - **Card links** — click any card name to go directly to its Mana Pool listing
 - **Card image tooltips** — hover over card names to preview the card
-- **Persistent storage** via `chrome.storage.sync` across sessions
+- **Persistent storage** via `chrome.storage.local` across sessions
 - **MTG-themed UI** — gold and mahogany design with Cinzel font
 
 ## Screenshots
@@ -92,7 +92,7 @@ src/
     manapool.ts              # Mana Pool card detection + mass entry auto-paste
   shared/
     types.ts                 # CardEntry type, ID generation, mass entry formatting
-    storage.ts               # chrome.storage.sync wrapper with debouncing
+    storage.ts               # chrome.storage.local wrapper for persistent data
     manapool-api.ts          # Mana Pool + Scryfall pricing pipeline
     checkmark-state.ts       # Persistent button state for re-rendering sites
   popup/

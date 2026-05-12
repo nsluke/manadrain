@@ -1,36 +1,37 @@
 import { CardEntry, StorageData, makeCardId } from "./types";
 
 const STORAGE_KEY = "manaPoolShoppingList";
-const DEBOUNCE_MS = 300;
-
-let writeTimer: ReturnType<typeof setTimeout> | null = null;
-let pendingData: StorageData | null = null;
 
 function defaultData(): StorageData {
   return { cards: [], overlayExpanded: false };
 }
 
+/**
+ * Get a promise-based storage API that works in both Chrome and Firefox.
+ */
+const storage = typeof browser !== "undefined" ? browser.storage.local : chrome.storage.local;
+
 export async function loadCards(): Promise<StorageData> {
-  const result = await chrome.storage.sync.get(STORAGE_KEY);
-  return (result[STORAGE_KEY] as StorageData | undefined) ?? defaultData();
+  try {
+    const result = await storage.get(STORAGE_KEY);
+    return (result[STORAGE_KEY] as StorageData | undefined) ?? defaultData();
+  } catch (err) {
+    console.error("Failed to load cards from storage:", err);
+    return defaultData();
+  }
 }
 
-function debouncedWrite(data: StorageData): Promise<void> {
-  pendingData = data;
-  return new Promise((resolve) => {
-    if (writeTimer) clearTimeout(writeTimer);
-    writeTimer = setTimeout(async () => {
-      if (pendingData) {
-        await chrome.storage.sync.set({ [STORAGE_KEY]: pendingData });
-        pendingData = null;
-      }
-      resolve();
-    }, DEBOUNCE_MS);
-  });
-}
-
+/**
+ * In MV3, background scripts/service workers can be suspended.
+ * Debouncing writes is risky. For small data like this shopping list,
+ * we should ensure the write is initiated immediately or use a very short timeout.
+ */
 async function saveCards(data: StorageData): Promise<void> {
-  await debouncedWrite(data);
+  try {
+    await storage.set({ [STORAGE_KEY]: data });
+  } catch (err) {
+    console.error("Failed to save cards to storage:", err);
+  }
 }
 
 export async function addCard(
@@ -96,14 +97,14 @@ export async function toggleFoil(id: string): Promise<CardEntry[]> {
 
 export async function clearCards(): Promise<CardEntry[]> {
   const data = defaultData();
-  await chrome.storage.sync.set({ [STORAGE_KEY]: data });
+  await storage.set({ [STORAGE_KEY]: data });
   return data.cards;
 }
 
 export async function setOverlayExpanded(expanded: boolean): Promise<void> {
   const data = await loadCards();
   data.overlayExpanded = expanded;
-  await chrome.storage.sync.set({ [STORAGE_KEY]: data });
+  await storage.set({ [STORAGE_KEY]: data });
 }
 
 export async function exportData(): Promise<string> {
@@ -115,7 +116,7 @@ export async function importData(json: string): Promise<CardEntry[]> {
   const cards: CardEntry[] = JSON.parse(json);
   const data = await loadCards();
   data.cards = cards;
-  await chrome.storage.sync.set({ [STORAGE_KEY]: data });
+  await storage.set({ [STORAGE_KEY]: data });
   return data.cards;
 }
 
@@ -137,6 +138,6 @@ export async function updateCardPrices(
       }
     }
   }
-  await chrome.storage.sync.set({ [STORAGE_KEY]: data });
+  await storage.set({ [STORAGE_KEY]: data });
   return data.cards;
 }

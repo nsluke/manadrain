@@ -1,17 +1,22 @@
 {
-  "name": "mana-pool-shopping-list",
-  "version": "1.0.0",
+  "name": "manadrain",
+  "version": "1.1.0",
   "private": true,
-  "description": "Chrome extension to collect MTG cards into a shopping list for Mana Pool",
+  "description": "Browser extension to collect MTG cards into a shopping list",
   "scripts": {
     "build": "node build.mjs",
-    "watch": "node build.mjs --watch",
+    "build:chrome": "node build.mjs --target=chrome",
+    "build:firefox": "node build.mjs --target=firefox",
+    "watch": "node build.mjs --watch --target=chrome",
+    "watch:firefox": "node build.mjs --watch --target=firefox",
+    "run:firefox": "npm run build:firefox && web-ext run --source-dir dist-firefox",
     "test": "vitest run"
   },
   "devDependencies": {
     "@types/chrome": "^0.1.37",
     "esbuild": "^0.24.0",
     "typescript": "^5.7.0",
-    "vitest": "^3.2.4"
+    "vitest": "^3.2.4",
+    "web-ext": "^10.1.0"
   }
 }

@@ -1,8 +1,13 @@
 import { addCard, removeCard, updateQuantity, toggleFoil, clearCards, loadCards, setOverlayExpanded, updateCardPrices } from "./shared/storage";
 import { fetchCardPrices } from "./shared/manapool-api";
 
+const action = typeof browser !== "undefined" ? browser.action : chrome.action;
+
+const runtime = typeof browser !== "undefined" ? browser.runtime : chrome.runtime;
+const tabs = typeof browser !== "undefined" ? browser.tabs : chrome.tabs;
+
 // Handle messages from content scripts and popup
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+runtime.onMessage.addListener((message, _sender, sendResponse) => {
   switch (message.type) {
     case "ADD_CARD":
       addCard(message.card).then((cards) => {
@@ -59,8 +64,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       return true;
 
     case "UPDATE_BADGE":
-      chrome.action.setBadgeText({ text: message.count > 0 ? String(message.count) : "" });
-      chrome.action.setBadgeBackgroundColor({ color: "#6d28d9" });
+      action.setBadgeText({ text: message.count > 0 ? String(message.count) : "" });
+      action.setBadgeBackgroundColor({ color: "#6d28d9" });
       sendResponse({});
       return true;
 
@@ -114,10 +119,10 @@ function refreshPrices(cards: import("./shared/types").CardEntry[]) {
 }
 
 function broadcastCardsUpdate(cards: import("./shared/types").CardEntry[]) {
-  chrome.tabs.query({}, (tabs) => {
-    for (const tab of tabs) {
+  tabs.query({}, (allTabs) => {
+    for (const tab of allTabs) {
       if (tab.id) {
-        chrome.tabs.sendMessage(tab.id, { type: "CARDS_UPDATED", cards }).catch(() => {});
+        tabs.sendMessage(tab.id, { type: "CARDS_UPDATED", cards }).catch(() => {});
       }
     }
   });
@@ -125,19 +130,19 @@ function broadcastCardsUpdate(cards: import("./shared/types").CardEntry[]) {
 
 function updateBadge(cards: import("./shared/types").CardEntry[]) {
   const total = cards.reduce((s, c) => s + c.quantity, 0);
-  chrome.action.setBadgeText({ text: total > 0 ? String(total) : "" });
-  chrome.action.setBadgeBackgroundColor({ color: "#6d28d9" });
+  action.setBadgeText({ text: total > 0 ? String(total) : "" });
+  action.setBadgeBackgroundColor({ color: "#6d28d9" });
 }
 
 // Initialize badge on startup
-chrome.runtime.onInstalled.addListener(() => {
+runtime.onInstalled.addListener(() => {
   loadCards().then((data) => {
     updateBadge(data.cards);
     refreshPrices(data.cards);
   });
 });
 
-chrome.runtime.onStartup.addListener(() => {
+runtime.onStartup.addListener(() => {
   loadCards().then((data) => {
     updateBadge(data.cards);
     refreshPrices(data.cards);

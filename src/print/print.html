@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>ManaDrain - Print and Play</title>
+  <link rel="stylesheet" href="print.css" />
+</head>
+<body>
+  <div class="toolbar" id="toolbar">
+    <div class="toolbar-info">
+      <strong>Print and Play</strong>
+      <span id="page-info">Loading…</span>
+    </div>
+    <div class="toolbar-actions">
+      <label class="toolbar-label">
+        Cut lines
+        <input type="checkbox" id="toggle-cut-lines" checked />
+      </label>
+      <button class="toolbar-btn" id="btn-print">Print / Save as PDF</button>
+    </div>
+    <p class="toolbar-hint">In the print dialog, choose <em>Save as PDF</em> as the destination. Set margins to <em>None</em> and scale to 100% for accurate card size.</p>
+  </div>
+  <main id="sheets"></main>
+  <script src="print.js"></script>
+</body>
+</html>

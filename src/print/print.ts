@@ -1,0 +1,92 @@
+import type { CardEntry } from "../shared/types";
+import { loadCards } from "../shared/storage";
+
+const CARDS_PER_SHEET = 9;
+
+function imageUrlFor(card: CardEntry): string {
+  if (card.set && card.collectorNumber) {
+    return `https://api.scryfall.com/cards/${encodeURIComponent(card.set.toLowerCase())}/${encodeURIComponent(card.collectorNumber)}?format=image&version=large`;
+  }
+  return `https://api.scryfall.com/cards/named?exact=${encodeURIComponent(card.name)}&format=image&version=large`;
+}
+
+function expandByQuantity(cards: CardEntry[]): CardEntry[] {
+  const expanded: CardEntry[] = [];
+  for (const c of cards) {
+    const qty = Math.max(1, c.quantity || 1);
+    for (let i = 0; i < qty; i++) expanded.push(c);
+  }
+  return expanded;
+}
+
+function renderSheets(cards: CardEntry[], showCutLines: boolean) {
+  const sheets = document.getElementById("sheets")!;
+  sheets.innerHTML = "";
+  const expanded = expandByQuantity(cards);
+
+  if (expanded.length === 0) {
+    const empty = document.createElement("p");
+    empty.style.cssText = "padding: 40px; color: #8b82a8; text-align: center;";
+    empty.textContent = "No cards in your list. Add some from Scryfall, EDHREC, or BotBox first.";
+    sheets.appendChild(empty);
+    document.getElementById("page-info")!.textContent = "0 cards";
+    return 0;
+  }
+
+  const sheetCount = Math.ceil(expanded.length / CARDS_PER_SHEET);
+
+  for (let s = 0; s < sheetCount; s++) {
+    const sheet = document.createElement("div");
+    sheet.className = "sheet" + (showCutLines ? " show-cut-lines" : "");
+
+    for (let i = 0; i < CARDS_PER_SHEET; i++) {
+      const card = expanded[s * CARDS_PER_SHEET + i];
+      const slot = document.createElement("div");
+      slot.className = "card-slot";
+      if (card) {
+        const img = document.createElement("img");
+        img.alt = card.name;
+        img.src = imageUrlFor(card);
+        img.loading = "eager";
+        const placeholder = document.createElement("div");
+        placeholder.className = "placeholder";
+        placeholder.textContent = card.name;
+        slot.appendChild(placeholder);
+        slot.appendChild(img);
+        img.addEventListener("load", () => placeholder.remove());
+        img.addEventListener("error", () => {
+          placeholder.textContent = `Image unavailable\n${card.name}`;
+        });
+      }
+      sheet.appendChild(slot);
+    }
+    sheets.appendChild(sheet);
+  }
+
+  return expanded.length;
+}
+
+(async () => {
+  const data = await loadCards();
+  const cards = data.cards;
+  const cutLinesToggle = document.getElementById("toggle-cut-lines") as HTMLInputElement;
+  const pageInfo = document.getElementById("page-info")!;
+
+  function update() {
+    const total = renderSheets(cards, cutLinesToggle.checked);
+    const sheetCount = Math.ceil(total / CARDS_PER_SHEET);
+    pageInfo.textContent = total === 0
+      ? "0 cards"
+      : `${total} card${total === 1 ? "" : "s"} · ${sheetCount} page${sheetCount === 1 ? "" : "s"}`;
+  }
+
+  update();
+
+  cutLinesToggle.addEventListener("change", () => {
+    document.querySelectorAll(".sheet").forEach((el) => {
+      el.classList.toggle("show-cut-lines", cutLinesToggle.checked);
+    });
+  });
+
+  document.getElementById("btn-print")!.addEventListener("click", () => window.print());
+})();
