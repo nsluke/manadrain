@@ -33,7 +33,7 @@ function extractFromScryfallLink(href: string): {
 function createAddButton(onClick: () => void): HTMLElement {
   const btn = document.createElement("button");
   btn.textContent = "+";
-  btn.title = "Add to Mana Pool Shopping List";
+  btn.title = "Add to ManaDrain Shopping List";
   btn.setAttribute("style", `
     position: absolute;
     top: 4px;
@@ -161,7 +161,7 @@ function processCards() {
     // For text-only links, add an inline "+" button after the link
     const btn = document.createElement("button");
     btn.textContent = "+";
-    btn.title = "Add to Mana Pool Shopping List";
+    btn.title = "Add to ManaDrain Shopping List";
     btn.setAttribute("style", `
       display: inline-flex;
       align-items: center;

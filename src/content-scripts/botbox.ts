@@ -10,7 +10,7 @@ function createAddButton(cardIndex: number, onClick: () => void): HTMLElement {
 
   const btn = document.createElement("button");
   btn.textContent = isRecent ? "\u2713" : "+";
-  btn.title = "Add to Mana Pool Shopping List";
+  btn.title = "Add to ManaDrain Shopping List";
   btn.setAttribute("style", `
     position: absolute;
     top: 4px;

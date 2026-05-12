@@ -1,4 +1,5 @@
 import { CardEntry, formatMassEntry } from "../shared/types";
+import { tcgplayerSearchUrl, tcgplayerMassEntryUrl } from "../shared/tcgplayer";
 
 const OVERLAY_ID = "mana-pool-shopping-overlay";
 const SCRYFALL_IMG = "https://api.scryfall.com/cards/named?exact=";
@@ -318,6 +319,14 @@ function getStyles(): string {
       border: 1px solid #4a3f2e;
     }
     .btn-danger:hover { color: #c0392b; border-color: #c0392b; }
+    .btn-disabled {
+      background: #2a2318;
+      color: #6b5f50;
+      border: 1px solid #4a3f2e;
+      cursor: default;
+      opacity: 0.6;
+    }
+    .btn-disabled:hover { opacity: 0.6; }
 
     .empty-state {
       padding: 32px 16px;
@@ -369,7 +378,7 @@ function buildHTML(): string {
     <div class="overlay-container">
       <div class="panel" id="panel">
         <div class="panel-header">
-          <h3>Mana Pool List</h3>
+          <h3>ManaDrain List</h3>
           <span class="total" id="total-info"></span>
         </div>
         <div class="sort-bar">
@@ -381,8 +390,11 @@ function buildHTML(): string {
         <div class="card-list" id="card-list"></div>
         <div class="panel-actions">
           <div class="btn-row">
-            <button class="action-btn btn-primary" id="btn-copy">Copy for Mana Pool</button>
-            <button class="action-btn btn-secondary" id="btn-open">Open Mana Pool</button>
+            <button class="action-btn btn-primary" id="btn-tcgplayer">Buy on TCGPlayer</button>
+          </div>
+          <div class="btn-row">
+            <button class="action-btn btn-disabled" id="btn-copy" disabled title="Coming soon">Copy for Mana Pool (coming soon)</button>
+            <button class="action-btn btn-disabled" id="btn-open" disabled title="Coming soon">Open Mana Pool (coming soon)</button>
           </div>
           <div class="btn-row">
             <button class="action-btn btn-danger" id="btn-clear">Clear List</button>
@@ -451,7 +463,7 @@ function renderCardList() {
       (c) => `
     <div class="card-item" data-id="${c.id}" data-name="${encodeURIComponent(c.name)}"${c.set ? ` data-set="${c.set}"` : ""}${c.collectorNumber ? ` data-number="${c.collectorNumber}"` : ""}>
       <div class="card-info">
-        <a class="card-name" href="https://manapool.com/card/${c.set ? c.set.toLowerCase() : ""}/${c.collectorNumber || ""}/${encodeURIComponent(c.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, ""))}${c.foil ? "?finish=foil" : ""}" target="_blank" data-tooltip-name="${encodeURIComponent(c.name)}">${escapeHtml(c.name)}</a>
+        <a class="card-name" href="${tcgplayerSearchUrl(c.name)}" target="_blank" data-tooltip-name="${encodeURIComponent(c.name)}">${escapeHtml(c.name)}</a>
         <div class="card-meta">${c.set ? c.set.toUpperCase() : ""}${c.collectorNumber ? " #" + c.collectorNumber : ""} &middot; ${c.addedFrom}</div>
         ${c.manaPoolPrice != null ? `<div class="card-price">$${(c.manaPoolPrice * c.quantity).toFixed(2)}${c.manaPoolAvailable ? "" : " · out of stock"}</div>` : c.manaPoolPrice === undefined ? `<div class="card-price loading">loading price…</div>` : `<div class="card-price">price unavailable</div>`}
       </div>
@@ -513,7 +525,7 @@ function setupEvents() {
     if (action === "inc") {
       const card = cards.find((c) => c.id === id);
       if (card) {
-        chrome.runtime.sendMessage({
+        (typeof browser !== "undefined" ? browser.runtime : chrome.runtime).sendMessage({
           type: "UPDATE_QUANTITY",
           id,
           quantity: card.quantity + 1,
@@ -522,7 +534,7 @@ function setupEvents() {
     } else if (action === "dec") {
       const card = cards.find((c) => c.id === id);
       if (card) {
-        chrome.runtime.sendMessage({
+        (typeof browser !== "undefined" ? browser.runtime : chrome.runtime).sendMessage({
           type: "UPDATE_QUANTITY",
           id,
           quantity: card.quantity - 1,
@@ -542,9 +554,9 @@ function setupEvents() {
         setTimeout(() => toast.remove(), 2000);
         return;
       }
-      chrome.runtime.sendMessage({ type: "TOGGLE_FOIL", id });
+      (typeof browser !== "undefined" ? browser.runtime : chrome.runtime).sendMessage({ type: "TOGGLE_FOIL", id });
     } else if (action === "delete") {
-      chrome.runtime.sendMessage({ type: "REMOVE_CARD", id });
+      (typeof browser !== "undefined" ? browser.runtime : chrome.runtime).sendMessage({ type: "REMOVE_CARD", id });
     }
   });
 
@@ -588,41 +600,56 @@ function setupEvents() {
   });
 
   // Action buttons
-  overlayRoot.getElementById("btn-copy")!.addEventListener("click", () => {
-    const text = formatMassEntry(cards);
-    navigator.clipboard
-      .writeText(text)
-      .then(() => showToast("Copied to clipboard!"));
-  });
-
-  overlayRoot.getElementById("btn-open")!.addEventListener("click", () => {
-    const text = formatMassEntry(cards);
-    // Store mass entry text for the ManaPool content script to auto-paste
-    chrome.storage.local.set({ massEntryText: text, massEntryAt: Date.now() }, () => {
-      window.open("https://manapool.com/add-deck", "_blank");
+  overlayRoot.getElementById("btn-tcgplayer")!.addEventListener("click", () => {
+    if (cards.length === 0) return;
+    const massEntryText = formatMassEntry(cards);
+    navigator.clipboard.writeText(massEntryText).then(() => {
+      showToast("Card list copied — paste into TCGPlayer Mass Entry");
+    }).catch(() => {
+      showToast("Opened TCGPlayer Mass Entry");
     });
+    window.open(tcgplayerMassEntryUrl(), "_blank");
   });
 
   overlayRoot.getElementById("btn-clear")!.addEventListener("click", () => {
     if (cards.length === 0) return;
-    chrome.runtime.sendMessage({ type: "CLEAR_CARDS" });
+    (typeof browser !== "undefined" ? browser.runtime : chrome.runtime).sendMessage({ type: "CLEAR_CARDS" });
   });
 }
 
 export function initOverlay() {
+  console.log("[ManaDrain] initOverlay called", {
+    bodyChildren: document.body?.children.length,
+    existingHost: !!document.getElementById(OVERLAY_ID),
+    url: location.href,
+  });
   if (document.getElementById(OVERLAY_ID)) return;
+
+  if (!document.body) {
+    const observer = new MutationObserver(() => {
+      if (document.body) {
+        observer.disconnect();
+        initOverlay();
+      }
+    });
+    observer.observe(document.documentElement, { childList: true });
+    return;
+  }
 
   const host = document.createElement("div");
   host.id = OVERLAY_ID;
+  host.style.cssText =
+    "position: fixed; bottom: 0; right: 0; z-index: 2147483647; width: 0; height: 0; overflow: visible;";
   document.body.appendChild(host);
 
-  overlayRoot = host.attachShadow({ mode: "closed" });
+  // Using mode: 'open' is generally safer for content scripts in some browser versions
+  overlayRoot = host.attachShadow({ mode: "open" });
   overlayRoot.innerHTML = buildHTML();
 
   setupEvents();
 
   // Load initial state
-  chrome.runtime.sendMessage({ type: "GET_CARDS" }, (response) => {
+  (typeof browser !== "undefined" ? browser.runtime : chrome.runtime).sendMessage({ type: "GET_CARDS" }, (response) => {
     if (response?.cards) {
       cards = response.cards;
       renderCardList();
@@ -634,7 +661,8 @@ export function initOverlay() {
   });
 
   // Listen for card updates from service worker
-  chrome.runtime.onMessage.addListener((msg) => {
+  const runtime = typeof browser !== "undefined" ? browser.runtime : chrome.runtime;
+  runtime.onMessage.addListener((msg) => {
     if (msg.type === "CARDS_UPDATED") {
       cards = msg.cards;
       renderCardList();
@@ -648,7 +676,7 @@ export function getCards(): CardEntry[] {
 }
 
 export function removeCardById(id: string) {
-  chrome.runtime.sendMessage({ type: "REMOVE_CARD", id });
+  (typeof browser !== "undefined" ? browser.runtime : chrome.runtime).sendMessage({ type: "REMOVE_CARD", id });
 }
 
 const cardUpdateListeners: Array<() => void> = [];
@@ -662,7 +690,7 @@ export function addCardFromSite(
   collectorNumber?: string,
   source?: string,
 ) {
-  chrome.runtime.sendMessage(
+  (typeof browser !== "undefined" ? browser.runtime : chrome.runtime).sendMessage(
     {
       type: "ADD_CARD",
       card: {

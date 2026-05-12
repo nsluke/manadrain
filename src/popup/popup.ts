@@ -1,4 +1,6 @@
 import { CardEntry, formatMassEntry } from "../shared/types";
+import { tcgplayerMassEntryUrl } from "../shared/tcgplayer";
+import { EXPORT_FORMATS } from "../shared/exportFormats";
 
 let cards: CardEntry[] = [];
 
@@ -6,7 +8,8 @@ const cardList = document.getElementById("card-list")!;
 const emptyState = document.getElementById("empty-state")!;
 const cardCount = document.getElementById("card-count")!;
 const toast = document.getElementById("toast")!;
-const fileInput = document.getElementById("file-input") as HTMLInputElement;
+const exportBtn = document.getElementById("btn-export")!;
+const exportMenu = document.getElementById("export-menu")!;
 
 function showToast(msg: string) {
   toast.textContent = msg;
@@ -75,79 +78,114 @@ cardList.addEventListener("click", (e) => {
   if (action === "inc") {
     const card = cards.find((c) => c.id === id);
     if (card) {
-      chrome.runtime.sendMessage({ type: "UPDATE_QUANTITY", id, quantity: card.quantity + 1 });
+      (typeof browser !== "undefined" ? browser.runtime : chrome.runtime).sendMessage({ type: "UPDATE_QUANTITY", id, quantity: card.quantity + 1 });
     }
   } else if (action === "dec") {
     const card = cards.find((c) => c.id === id);
     if (card) {
-      chrome.runtime.sendMessage({ type: "UPDATE_QUANTITY", id, quantity: card.quantity - 1 });
+      (typeof browser !== "undefined" ? browser.runtime : chrome.runtime).sendMessage({ type: "UPDATE_QUANTITY", id, quantity: card.quantity - 1 });
     }
   } else if (action === "delete") {
-    chrome.runtime.sendMessage({ type: "REMOVE_CARD", id });
+    (typeof browser !== "undefined" ? browser.runtime : chrome.runtime).sendMessage({ type: "REMOVE_CARD", id });
   }
 });
 
-document.getElementById("btn-copy")!.addEventListener("click", () => {
-  const text = formatMassEntry(cards);
-  navigator.clipboard.writeText(text).then(() => showToast("Copied!"));
-});
+const runtime = typeof browser !== "undefined" ? browser.runtime : chrome.runtime;
+const tabs = typeof browser !== "undefined" ? browser.tabs : chrome.tabs;
 
-document.getElementById("btn-open")!.addEventListener("click", () => {
-  chrome.tabs.create({ url: "https://manapool.com/add-deck" });
+document.getElementById("btn-tcgplayer")!.addEventListener("click", () => {
+  if (cards.length === 0) return;
+  const text = formatMassEntry(cards);
+  navigator.clipboard.writeText(text)
+    .then(() => showToast("Card list copied — paste into TCGPlayer Mass Entry"))
+    .catch(() => showToast("Opened TCGPlayer Mass Entry"));
+  tabs.create({ url: tcgplayerMassEntryUrl() });
 });
 
 document.getElementById("btn-clear")!.addEventListener("click", () => {
   if (cards.length === 0) return;
-  chrome.runtime.sendMessage({ type: "CLEAR_CARDS" });
+  (typeof browser !== "undefined" ? browser.runtime : chrome.runtime).sendMessage({ type: "CLEAR_CARDS" });
 });
 
-document.getElementById("btn-export")!.addEventListener("click", () => {
-  const json = JSON.stringify(cards, null, 2);
-  const blob = new Blob([json], { type: "application/json" });
+document.getElementById("btn-copy-text")!.addEventListener("click", () => {
+  if (cards.length === 0) return;
+  const text = formatMassEntry(cards);
+  navigator.clipboard.writeText(text)
+    .then(() => showToast("Copied to clipboard"))
+    .catch(() => showToast("Copy failed"));
+});
+
+function downloadText(filename: string, mimeType: string, content: string) {
+  const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = "mana-pool-list.json";
+  a.download = filename;
   a.click();
   URL.revokeObjectURL(url);
-  showToast("Exported!");
+}
+
+function buildExportMenu() {
+  exportMenu.innerHTML = "";
+  for (const fmt of EXPORT_FORMATS) {
+    const btn = document.createElement("button");
+    btn.className = "export-option";
+    btn.textContent = fmt.label;
+    btn.dataset.format = fmt.id;
+    btn.setAttribute("role", "menuitem");
+    exportMenu.appendChild(btn);
+  }
+  const pdfBtn = document.createElement("button");
+  pdfBtn.className = "export-option";
+  pdfBtn.textContent = "Print and Play (.pdf)";
+  pdfBtn.dataset.format = "pdf";
+  pdfBtn.setAttribute("role", "menuitem");
+  exportMenu.appendChild(pdfBtn);
+}
+buildExportMenu();
+
+function closeExportMenu() {
+  exportMenu.classList.remove("show");
+  exportBtn.setAttribute("aria-expanded", "false");
+}
+
+exportBtn.addEventListener("click", (e) => {
+  e.stopPropagation();
+  const isOpen = exportMenu.classList.toggle("show");
+  exportBtn.setAttribute("aria-expanded", isOpen ? "true" : "false");
 });
 
-document.getElementById("btn-import")!.addEventListener("click", () => {
-  fileInput.click();
+document.addEventListener("click", (e) => {
+  if (!exportMenu.contains(e.target as Node) && e.target !== exportBtn) {
+    closeExportMenu();
+  }
 });
 
-fileInput.addEventListener("change", () => {
-  const file = fileInput.files?.[0];
-  if (!file) return;
-  const reader = new FileReader();
-  reader.onload = () => {
-    try {
-      const imported: CardEntry[] = JSON.parse(reader.result as string);
-      if (!Array.isArray(imported)) throw new Error("Invalid format");
-      // Send each card to service worker to merge
-      for (const card of imported) {
-        chrome.runtime.sendMessage({
-          type: "ADD_CARD",
-          card: {
-            name: card.name,
-            set: card.set,
-            collectorNumber: card.collectorNumber,
-            addedFrom: card.addedFrom || "import",
-          },
-        });
-      }
-      showToast(`Imported ${imported.length} cards!`);
-    } catch {
-      showToast("Invalid JSON file");
-    }
-  };
-  reader.readAsText(file);
-  fileInput.value = "";
+exportMenu.addEventListener("click", (e) => {
+  const target = (e.target as HTMLElement).closest<HTMLElement>("[data-format]");
+  if (!target) return;
+  const id = target.dataset.format!;
+  closeExportMenu();
+
+  if (cards.length === 0) {
+    showToast("List is empty");
+    return;
+  }
+
+  if (id === "pdf") {
+    const url = runtime.getURL("print/print.html");
+    tabs.create({ url });
+    return;
+  }
+
+  const fmt = EXPORT_FORMATS.find((f) => f.id === id);
+  if (!fmt) return;
+  downloadText(fmt.filename, fmt.mimeType, fmt.format(cards));
+  showToast(`Exported ${fmt.label}`);
 });
 
 // Load cards
-chrome.runtime.sendMessage({ type: "GET_CARDS" }, (response) => {
+(typeof browser !== "undefined" ? browser.runtime : chrome.runtime).sendMessage({ type: "GET_CARDS" }, (response) => {
   if (response?.cards) {
     cards = response.cards;
     render();
@@ -155,7 +193,7 @@ chrome.runtime.sendMessage({ type: "GET_CARDS" }, (response) => {
 });
 
 // Listen for updates
-chrome.runtime.onMessage.addListener((msg) => {
+runtime.onMessage.addListener((msg) => {
   if (msg.type === "CARDS_UPDATED") {
     cards = msg.cards;
     render();

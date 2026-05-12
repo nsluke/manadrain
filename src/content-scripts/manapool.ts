@@ -71,7 +71,7 @@ function createToggleButton(name: string, set?: string, collectorNumber?: string
   const selected = isCardInList(name, set, collectorNumber);
 
   const btn = document.createElement("button");
-  btn.title = "Add to Mana Pool Shopping List";
+  btn.title = "Add to ManaDrain Shopping List";
   btn.setAttribute(BTN_ATTR, "true");
   btn.setAttribute("data-mp-name", name);
   if (set) btn.setAttribute("data-mp-set", set);

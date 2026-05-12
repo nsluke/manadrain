@@ -70,7 +70,7 @@ function createToggleButton(name: string, set?: string, collectorNumber?: string
   const selected = isCardInList(name, set, collectorNumber);
 
   const btn = document.createElement("button");
-  btn.title = "Add to Mana Pool Shopping List";
+  btn.title = "Add to ManaDrain Shopping List";
   btn.setAttribute(BTN_ATTR, "true");
   btn.setAttribute("data-mp-name", name);
   if (set) btn.setAttribute("data-mp-set", set);
@@ -127,9 +127,13 @@ function processCardPage() {
 
   const name = getCardName(parsed.name);
 
-  const imageContainers = document.querySelectorAll<HTMLElement>(
-    ".card-image-front, .card-image"
+  // .card-image wraps .card-image-front/-back; matching it too would double up.
+  const faces = document.querySelectorAll<HTMLElement>(
+    ".card-image-front, .card-image-back"
   );
+  const imageContainers: NodeListOf<HTMLElement> | HTMLElement[] = faces.length > 0
+    ? faces
+    : document.querySelectorAll<HTMLElement>(".card-image");
 
   for (const container of imageContainers) {
     if (container.hasAttribute(PROCESSED_ATTR)) continue;
