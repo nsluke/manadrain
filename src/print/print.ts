@@ -19,7 +19,45 @@ function expandByQuantity(cards: CardEntry[]): CardEntry[] {
   return expanded;
 }
 
-function renderSheets(cards: CardEntry[], showCutLines: boolean) {
+/** How many card images to request from Scryfall at once. */
+const IMAGE_CONCURRENCY = 6;
+
+interface PendingImage {
+  img: HTMLImageElement;
+  url: string;
+}
+
+/**
+ * Load images a few at a time and resolve once every one has settled, so the
+ * print dialog is only offered when the sheet is actually complete.
+ */
+function loadImages(queue: PendingImage[], onProgress: (done: number, total: number) => void): Promise<void> {
+  const total = queue.length;
+  let done = 0;
+  let next = 0;
+
+  function loadOne(): Promise<void> {
+    const index = next++;
+    if (index >= total) return Promise.resolve();
+    const { img, url } = queue[index];
+    return new Promise<void>((resolve) => {
+      const finish = () => {
+        done++;
+        onProgress(done, total);
+        resolve();
+      };
+      img.addEventListener("load", finish, { once: true });
+      img.addEventListener("error", finish, { once: true });
+      img.src = url;
+    }).then(loadOne);
+  }
+
+  return Promise.all(
+    Array.from({ length: Math.min(IMAGE_CONCURRENCY, total) }, loadOne),
+  ).then(() => undefined);
+}
+
+function renderSheets(cards: CardEntry[], showCutLines: boolean, pending: PendingImage[]) {
   const sheets = document.getElementById("sheets")!;
   sheets.innerHTML = "";
   const expanded = expandByQuantity(cards);
@@ -46,7 +84,6 @@ function renderSheets(cards: CardEntry[], showCutLines: boolean) {
       if (card) {
         const img = document.createElement("img");
         img.alt = card.name;
-        img.src = imageUrlFor(card);
         img.loading = "eager";
         const placeholder = document.createElement("div");
         placeholder.className = "placeholder";
@@ -57,6 +94,10 @@ function renderSheets(cards: CardEntry[], showCutLines: boolean) {
         img.addEventListener("error", () => {
           placeholder.textContent = `Image unavailable\n${card.name}`;
         });
+        // Queued rather than assigned: a 100-card list would otherwise fire 300
+        // simultaneous requests, and Scryfall's rate limiter answers most of
+        // them with an error, leaving the sheet full of "Image unavailable".
+        pending.push({ img, url: imageUrlFor(card) });
       }
       sheet.appendChild(slot);
     }
@@ -71,16 +112,14 @@ function renderSheets(cards: CardEntry[], showCutLines: boolean) {
   const cards = data.cards;
   const cutLinesToggle = document.getElementById("toggle-cut-lines") as HTMLInputElement;
   const pageInfo = document.getElementById("page-info")!;
+  const printBtn = document.getElementById("btn-print") as HTMLButtonElement;
 
-  function update() {
-    const total = renderSheets(cards, cutLinesToggle.checked);
-    const sheetCount = Math.ceil(total / CARDS_PER_SHEET);
-    pageInfo.textContent = total === 0
-      ? "0 cards"
-      : `${total} card${total === 1 ? "" : "s"} · ${sheetCount} page${sheetCount === 1 ? "" : "s"}`;
-  }
-
-  update();
+  const pending: PendingImage[] = [];
+  const total = renderSheets(cards, cutLinesToggle.checked, pending);
+  const sheetCount = Math.ceil(total / CARDS_PER_SHEET);
+  const summary = total === 0
+    ? "0 cards"
+    : `${total} card${total === 1 ? "" : "s"} · ${sheetCount} page${sheetCount === 1 ? "" : "s"}`;
 
   cutLinesToggle.addEventListener("change", () => {
     document.querySelectorAll(".sheet").forEach((el) => {
@@ -88,5 +127,19 @@ function renderSheets(cards: CardEntry[], showCutLines: boolean) {
     });
   });
 
-  document.getElementById("btn-print")!.addEventListener("click", () => window.print());
+  printBtn.addEventListener("click", () => window.print());
+
+  if (pending.length === 0) {
+    pageInfo.textContent = summary;
+    return;
+  }
+
+  // Printing before the images arrive produces a sheet of blank slots, so the
+  // button stays disabled until every request has settled.
+  printBtn.disabled = true;
+  await loadImages(pending, (done, count) => {
+    pageInfo.textContent = `${summary} · loading images ${done}/${count}`;
+  });
+  pageInfo.textContent = summary;
+  printBtn.disabled = false;
 })();

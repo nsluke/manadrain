@@ -1,4 +1,5 @@
 import { CardEntry, StorageData, makeCardId } from "./types";
+import { storageGet, storageSet } from "./browser-api";
 
 const STORAGE_KEY = "manaPoolShoppingList";
 
@@ -7,14 +8,55 @@ function defaultData(): StorageData {
 }
 
 /**
- * Get a promise-based storage API that works in both Chrome and Firefox.
+ * Every mutator is a read-modify-write against chrome.storage.local. Two
+ * messages arriving close together (two rapid "+" clicks, or a click in one tab
+ * while another tab updates a quantity) would otherwise both read the same
+ * snapshot and the second write would silently discard the first.
+ *
+ * Serializing every mutation through a single promise chain makes each
+ * read-modify-write atomic with respect to the others.
  */
-const storage = typeof browser !== "undefined" ? browser.storage.local : chrome.storage.local;
+let writeQueue: Promise<unknown> = Promise.resolve();
+
+function serialize<T>(operation: () => Promise<T>): Promise<T> {
+  const result = writeQueue.then(operation, operation);
+  // Keep the chain alive even if an operation rejects.
+  writeQueue = result.catch(() => undefined);
+  return result;
+}
+
+function isCardEntry(value: unknown): value is CardEntry {
+  if (typeof value !== "object" || value === null) return false;
+  const c = value as Partial<CardEntry>;
+  return typeof c.name === "string" && c.name.length > 0;
+}
+
+/**
+ * Storage is shared with content scripts that read card data out of untrusted
+ * page DOM, and the stored blob survives extension upgrades. Normalize whatever
+ * comes back so the rest of the app can rely on the shape.
+ */
+function normalize(raw: unknown): StorageData {
+  if (typeof raw !== "object" || raw === null) return defaultData();
+  const data = raw as Partial<StorageData>;
+  const cards = Array.isArray(data.cards) ? data.cards.filter(isCardEntry) : [];
+
+  for (const card of cards) {
+    const qty = Number(card.quantity);
+    card.quantity = Number.isFinite(qty) ? Math.max(1, Math.floor(qty)) : 1;
+    if (!card.id) card.id = makeCardId(card.name, card.set, card.collectorNumber);
+    if (typeof card.addedFrom !== "string") card.addedFrom = "unknown";
+    const addedAt = Number(card.addedAt);
+    card.addedAt = Number.isFinite(addedAt) ? addedAt : 0;
+  }
+
+  return { cards, overlayExpanded: data.overlayExpanded === true };
+}
 
 export async function loadCards(): Promise<StorageData> {
   try {
-    const result = await storage.get(STORAGE_KEY);
-    return (result[STORAGE_KEY] as StorageData | undefined) ?? defaultData();
+    const result = await storageGet(STORAGE_KEY);
+    return normalize(result[STORAGE_KEY]);
   } catch (err) {
     console.error("Failed to load cards from storage:", err);
     return defaultData();
@@ -28,83 +70,121 @@ export async function loadCards(): Promise<StorageData> {
  */
 async function saveCards(data: StorageData): Promise<void> {
   try {
-    await storage.set({ [STORAGE_KEY]: data });
+    await storageSet({ [STORAGE_KEY]: data });
   } catch (err) {
     console.error("Failed to save cards to storage:", err);
   }
 }
 
-export async function addCard(
+export function addCard(
   card: Omit<CardEntry, "id" | "quantity" | "addedAt">
 ): Promise<CardEntry[]> {
-  const data = await loadCards();
-  const id = makeCardId(card.name, card.set, card.collectorNumber);
-  const existing = data.cards.find((c) => c.id === id);
+  return serialize(async () => {
+    const data = await loadCards();
+    const id = makeCardId(card.name, card.set, card.collectorNumber);
+    const existing = data.cards.find((c) => c.id === id);
 
-  if (existing) {
-    existing.quantity += 1;
-  } else {
-    data.cards.push({
-      ...card,
-      id,
-      quantity: 1,
-      addedAt: Date.now(),
-    });
-  }
-
-  await saveCards(data);
-  return data.cards;
-}
-
-export async function removeCard(id: string): Promise<CardEntry[]> {
-  const data = await loadCards();
-  data.cards = data.cards.filter((c) => c.id !== id);
-  await saveCards(data);
-  return data.cards;
-}
-
-export async function updateQuantity(
-  id: string,
-  quantity: number
-): Promise<CardEntry[]> {
-  const data = await loadCards();
-  const card = data.cards.find((c) => c.id === id);
-  if (card) {
-    if (quantity <= 0) {
-      data.cards = data.cards.filter((c) => c.id !== id);
+    if (existing) {
+      existing.quantity += 1;
     } else {
-      card.quantity = quantity;
+      data.cards.push({
+        ...card,
+        id,
+        quantity: 1,
+        addedAt: Date.now(),
+      });
     }
-  }
-  await saveCards(data);
-  return data.cards;
+
+    await saveCards(data);
+    return data.cards;
+  });
 }
 
-export async function toggleFoil(id: string): Promise<CardEntry[]> {
-  const data = await loadCards();
-  const card = data.cards.find((c) => c.id === id);
-  if (card) {
-    // Don't toggle off foil for foil-only cards
-    if (card.foilOnly && card.foil) return data.cards;
-    card.foil = !card.foil;
-    // Reset price so it re-fetches with the correct foil preference
-    card.manaPoolPrice = undefined;
-    card.manaPoolAvailable = undefined;
-  }
-  await saveCards(data);
-  return data.cards;
+export function removeCard(id: string): Promise<CardEntry[]> {
+  return serialize(async () => {
+    const data = await loadCards();
+    data.cards = data.cards.filter((c) => c.id !== id);
+    await saveCards(data);
+    return data.cards;
+  });
 }
 
-export async function clearCards(): Promise<CardEntry[]> {
-  const data = defaultData();
-  await storage.set({ [STORAGE_KEY]: data });
-  return data.cards;
+export function updateQuantity(id: string, quantity: number): Promise<CardEntry[]> {
+  return serialize(async () => {
+    const data = await loadCards();
+    const card = data.cards.find((c) => c.id === id);
+    if (card) {
+      const next = Number(quantity);
+      if (!Number.isFinite(next) || next <= 0) {
+        data.cards = data.cards.filter((c) => c.id !== id);
+      } else {
+        card.quantity = Math.floor(next);
+      }
+    }
+    await saveCards(data);
+    return data.cards;
+  });
 }
 
-export async function setOverlayExpanded(expanded: boolean): Promise<void> {
-  const data = await loadCards();
-  data.overlayExpanded = expanded;
-  await storage.set({ [STORAGE_KEY]: data });
+/**
+ * Apply a relative change to a card's quantity. Callers render from a snapshot
+ * that lags behind storage, so an absolute quantity computed in the UI loses
+ * increments when clicks arrive faster than the update broadcast.
+ */
+export function adjustQuantity(id: string, delta: number): Promise<CardEntry[]> {
+  return serialize(async () => {
+    const data = await loadCards();
+    const card = data.cards.find((c) => c.id === id);
+    if (card) {
+      const step = Number(delta);
+      const next = card.quantity + (Number.isFinite(step) ? Math.trunc(step) : 0);
+      if (next <= 0) {
+        data.cards = data.cards.filter((c) => c.id !== id);
+      } else {
+        card.quantity = next;
+      }
+    }
+    await saveCards(data);
+    return data.cards;
+  });
+}
+
+export function toggleFoil(id: string): Promise<CardEntry[]> {
+  return serialize(async () => {
+    const data = await loadCards();
+    const card = data.cards.find((c) => c.id === id);
+    if (card) {
+      // Don't toggle off foil for foil-only cards
+      if (card.foilOnly && card.foil) return data.cards;
+      card.foil = !card.foil;
+      // Mark the price as stale so it re-fetches with the correct foil preference.
+      // `undefined` does not survive a structured-clone round trip through
+      // chrome.storage, so use an explicit sentinel instead.
+      delete card.manaPoolPrice;
+      delete card.manaPoolAvailable;
+      card.priceStale = true;
+    }
+    await saveCards(data);
+    return data.cards;
+  });
+}
+
+export function clearCards(): Promise<CardEntry[]> {
+  return serialize(async () => {
+    // Clear the list without discarding the user's panel-open preference.
+    const data = await loadCards();
+    data.cards = [];
+    await saveCards(data);
+    return data.cards;
+  });
+}
+
+export function setOverlayExpanded(expanded: boolean): Promise<void> {
+  return serialize(async () => {
+    const data = await loadCards();
+    data.overlayExpanded = expanded;
+    await saveCards(data);
+  });
 }
 
 export async function exportData(): Promise<string> {
@@ -112,32 +192,40 @@ export async function exportData(): Promise<string> {
   return JSON.stringify(data.cards, null, 2);
 }
 
-export async function importData(json: string): Promise<CardEntry[]> {
-  const cards: CardEntry[] = JSON.parse(json);
-  const data = await loadCards();
-  data.cards = cards;
-  await storage.set({ [STORAGE_KEY]: data });
-  return data.cards;
+export function importData(json: string): Promise<CardEntry[]> {
+  return serialize(async () => {
+    const parsed: unknown = JSON.parse(json);
+    const data = await loadCards();
+    data.cards = normalize({ cards: parsed, overlayExpanded: data.overlayExpanded }).cards;
+    await saveCards(data);
+    return data.cards;
+  });
 }
 
-export async function updateCardPrices(
+export function updateCardPrices(
   updates: { id: string; price: number | null; available: boolean; foilOnly?: boolean }[]
 ): Promise<CardEntry[]> {
-  const data = await loadCards();
-  for (const update of updates) {
-    const card = data.cards.find((c) => c.id === update.id);
-    if (card) {
-      card.manaPoolPrice = update.price;
-      card.manaPoolAvailable = update.available;
-      if (update.foilOnly != null) {
-        card.foilOnly = update.foilOnly;
-        // Auto-enable foil for foil-only cards
-        if (update.foilOnly && !card.foil) {
-          card.foil = true;
+  return serialize(async () => {
+    const data = await loadCards();
+    for (const update of updates) {
+      const card = data.cards.find((c) => c.id === update.id);
+      if (card) {
+        card.manaPoolPrice = update.price;
+        card.manaPoolAvailable = update.available;
+        card.pricedAt = Date.now();
+        delete card.priceStale;
+        if (update.foilOnly != null) {
+          card.foilOnly = update.foilOnly;
+          if (update.foilOnly && !card.foil) {
+            // Switching the card to foil invalidates the non-foil price we just
+            // stored, so mark it stale rather than displaying the wrong finish.
+            card.foil = true;
+            card.priceStale = true;
+          }
         }
       }
     }
-  }
-  await storage.set({ [STORAGE_KEY]: data });
-  return data.cards;
+    await saveCards(data);
+    return data.cards;
+  });
 }

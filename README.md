@@ -36,7 +36,7 @@ A Chrome extension that lets Magic: The Gathering players collect cards from pop
 
 ### From Release (recommended)
 
-1. Download `manadrain-1.0.zip` from the [latest release](https://github.com/nsluke/manadrain/releases/latest)
+1. Download `manadrain-chrome.zip` (or `manadrain-firefox.zip`) from the [latest release](https://github.com/nsluke/manadrain/releases/latest)
 2. Unzip it to a folder on your computer
 3. Open Chrome and go to `chrome://extensions/`
 4. Enable **Developer mode** (toggle in top-right)
@@ -55,9 +55,14 @@ A Chrome extension that lets Magic: The Gathering players collect cards from pop
    npm install
    npm run build
    ```
+   This writes two unpacked extensions: `dist-chrome/` and `dist-firefox/`.
 3. Open Chrome and go to `chrome://extensions/`
 4. Enable **Developer mode** (toggle in top-right)
-5. Click **Load unpacked** and select the `dist/` folder
+5. Click **Load unpacked** and select the `dist-chrome/` folder
+
+For Firefox, open `about:debugging` → **This Firefox** → **Load Temporary Add-on**
+and pick `dist-firefox/manifest.json`. Firefox 128 or newer is required (the
+BotBox integration relies on `MAIN`-world content scripts).
 
 ## Usage
 
@@ -66,14 +71,22 @@ A Chrome extension that lets Magic: The Gathering players collect cards from pop
 3. Click to add it to your list (click again to remove)
 4. Click the floating **⬣** button (bottom-right) to expand your shopping list
 5. Toggle foil, adjust quantities, sort your list
-6. Click **Open Mana Pool** to send your list directly to the mass entry page
+6. Click **Buy on TCGPlayer** to copy your list and open TCGPlayer's Mass Entry page
+7. Or use **Export** in the popup for CSV, Forge, MTGO, XMage, Arena, or a
+   print-and-play PDF sheet
+
+> The **Copy for Mana Pool** and **Open Mana Pool** buttons are disabled pending
+> Mana Pool mass-entry support.
 
 ## Development
 
 ```bash
-npm run build    # One-time production build
-npm run watch    # Rebuild on file changes
-npm test         # Run tests
+npm run build          # Build both dist-chrome/ and dist-firefox/
+npm run build:chrome   # Chrome only
+npm run build:firefox  # Firefox only
+npm run watch          # Rebuild dist-chrome/ on file changes
+npm test               # Run tests
+npm run typecheck      # Type-check without emitting
 ```
 
 After rebuilding, reload the extension in `chrome://extensions/`.

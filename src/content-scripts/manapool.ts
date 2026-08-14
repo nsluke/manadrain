@@ -1,9 +1,23 @@
 import { initOverlay, addCardFromSite, getCards, removeCardById, onCardsUpdated } from "./overlay";
 import { makeCardId } from "../shared/types";
+import { storageGet, storageRemove } from "../shared/browser-api";
 
 const SOURCE = "manapool.com";
 const PROCESSED_ATTR = "data-mana-pool-processed";
 const BTN_ATTR = "data-mana-pool-btn";
+/**
+ * Marks grid tiles whose button is created on mouseenter and destroyed on
+ * mouseleave. Only those may have an unselected button removed on refresh —
+ * a card detail page's button is created once and must never be reaped.
+ */
+const HOVER_ATTR = "data-mp-hover";
+/**
+ * Marks an element whose hover listeners are already attached. Kept separate
+ * from PROCESSED_ATTR because the SPA navigation reset clears that one, and
+ * SvelteKit reuses DOM nodes across navigations — re-processing an element
+ * would otherwise stack a fresh pair of listeners on it every time.
+ */
+const BOUND_ATTR = "data-mp-bound";
 
 function parseCardUrl(url: string): { set: string; collectorNumber: string; name: string } | null {
   const match = url.match(/\/card\/([a-z0-9]+)\/([^/]+)\/([^/?#]+)/i);
@@ -146,6 +160,10 @@ function processCardPage() {
       container.style.position = "relative";
     }
 
+    container.setAttribute("data-mp-name", name);
+    container.setAttribute("data-mp-set", parsed.set);
+    container.setAttribute("data-mp-number", parsed.collectorNumber);
+
     container.appendChild(createToggleButton(name, parsed.set, parsed.collectorNumber));
   }
 
@@ -203,17 +221,31 @@ function processSearchResults() {
     el.setAttribute("data-mp-name", cardName);
     el.setAttribute("data-mp-set", parsed.set);
     el.setAttribute("data-mp-number", parsed.collectorNumber);
+    el.setAttribute(HOVER_ATTR, "true");
 
     // Show button if already in list
     if (isCardInList(cardName, parsed.set, parsed.collectorNumber)) {
       el.appendChild(createToggleButton(cardName, parsed.set, parsed.collectorNumber));
     }
 
-    // Show button on hover
+    // Attach hover listeners at most once per element, even if the SPA reset
+    // causes this element to be processed again after a navigation.
+    if (el.hasAttribute(BOUND_ATTR)) continue;
+    el.setAttribute(BOUND_ATTR, "true");
+
+    // Show button on hover. Read the identity from the element rather than
+    // closing over it, so a reused node picks up its current card.
     el.addEventListener("mouseenter", () => {
-      if (!el.querySelector(`[${BTN_ATTR}]`)) {
-        el.appendChild(createToggleButton(cardName, parsed.set, parsed.collectorNumber));
-      }
+      if (el.querySelector(`[${BTN_ATTR}]`)) return;
+      const name = el.getAttribute("data-mp-name");
+      if (!name) return;
+      el.appendChild(
+        createToggleButton(
+          name,
+          el.getAttribute("data-mp-set") || undefined,
+          el.getAttribute("data-mp-number") || undefined,
+        ),
+      );
     });
 
     // Hide button on mouse leave if not selected
@@ -237,8 +269,10 @@ function refreshButtonStates() {
     const selected = isCardInList(name, set, num);
     setButtonState(btn, selected);
 
+    // Only hover-managed grid tiles may lose their button; a detail page's
+    // button must survive or there is no way left to add the card.
     const container = btn.closest(`[${PROCESSED_ATTR}]`) as HTMLElement | null;
-    if (container && !selected && !container.matches(":hover")) {
+    if (container?.hasAttribute(HOVER_ATTR) && !selected && !container.matches(":hover")) {
       btn.remove();
     }
   }
@@ -249,9 +283,9 @@ function refreshButtonStates() {
     const name = el.getAttribute("data-mp-name");
     const set = el.getAttribute("data-mp-set") || undefined;
     const num = el.getAttribute("data-mp-number") || undefined;
-    if (name && isCardInList(name, set, num)) {
-      el.appendChild(createToggleButton(name, set, num));
-    }
+    if (!name) continue;
+    if (el.hasAttribute(HOVER_ATTR) && !isCardInList(name, set, num)) continue;
+    el.appendChild(createToggleButton(name, set, num));
   }
 }
 
@@ -285,10 +319,14 @@ function processPage() {
 function tryPasteMassEntry() {
   if (!window.location.pathname.startsWith("/add-deck")) return;
 
-  chrome.storage.local.get(["massEntryText", "massEntryAt"], (data) => {
-    if (!data.massEntryText) return;
+  storageGet(["massEntryText", "massEntryAt"]).then((data) => {
+    // Storage is untyped, so narrow before using the values — reading
+    // `massEntryAt` as a number without checking made this a build error.
+    const text = typeof data.massEntryText === "string" ? data.massEntryText : "";
+    const at = typeof data.massEntryAt === "number" ? data.massEntryAt : 0;
+    if (!text) return;
     // Only auto-paste if stored within the last 10 seconds
-    if (Date.now() - (data.massEntryAt || 0) > 10000) return;
+    if (Date.now() - at > 10000) return;
 
     const textarea = document.querySelector<HTMLTextAreaElement>("textarea");
     if (!textarea) return;
@@ -298,14 +336,14 @@ function tryPasteMassEntry() {
       HTMLTextAreaElement.prototype, "value"
     )?.set;
     if (nativeSetter) {
-      nativeSetter.call(textarea, data.massEntryText);
+      nativeSetter.call(textarea, text);
     } else {
-      textarea.value = data.massEntryText;
+      textarea.value = text;
     }
     textarea.dispatchEvent(new Event("input", { bubbles: true }));
 
     // Clear the stored text so it doesn't paste again on refresh
-    chrome.storage.local.remove(["massEntryText", "massEntryAt"]);
+    storageRemove(["massEntryText", "massEntryAt"]);
   });
 }
 

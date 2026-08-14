@@ -57,11 +57,31 @@ interface ScryfallLookup {
   scryfallFoilPrice: number | null;
 }
 
+export interface PriceResult {
+  price: number | null;
+  available: boolean;
+  foilOnly?: boolean;
+}
+
 // Cache scryfall lookups (name/set/number -> id + scryfall prices)
-const scryfallCache = new Map<string, ScryfallLookup | null>();
+const scryfallCache = new Map<string, { value: ScryfallLookup | null; fetchedAt: number }>();
 // Cache price lookups (scryfall_id:foil/nonfoil -> price data)
-const priceCache = new Map<string, { price: number | null; available: boolean; fetchedAt: number }>();
+const priceCache = new Map<string, PriceResult & { fetchedAt: number }>();
 const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+// Failed lookups expire much sooner, so a transient network blip or a 429 does
+// not keep a card unpriced for the rest of the worker's life.
+const NEGATIVE_CACHE_TTL_MS = 30 * 1000;
+
+function cachedScryfall(key: string): { value: ScryfallLookup | null } | undefined {
+  const entry = scryfallCache.get(key);
+  if (!entry) return undefined;
+  const ttl = entry.value === null ? NEGATIVE_CACHE_TTL_MS : CACHE_TTL_MS;
+  if (Date.now() - entry.fetchedAt > ttl) {
+    scryfallCache.delete(key);
+    return undefined;
+  }
+  return entry;
+}
 
 function parsePrice(raw: string | null | undefined): number | null {
   if (raw == null) return null;
@@ -94,34 +114,44 @@ async function getScryfallData(
     ? `${set.toLowerCase()}/${collectorNumber}`
     : `name:${name.toLowerCase().trim()}`;
 
-  if (scryfallCache.has(cacheKey)) {
-    return scryfallCache.get(cacheKey)!;
-  }
+  const cached = cachedScryfall(cacheKey);
+  if (cached) return cached.value;
 
-  try {
-    let url: string;
-    if (set && collectorNumber) {
-      url = `${SCRYFALL_API}/cards/${encodeURIComponent(set.toLowerCase())}/${encodeURIComponent(collectorNumber)}`;
-    } else {
-      url = `${SCRYFALL_API}/cards/named?exact=${encodeURIComponent(name)}`;
-    }
+  const byNumberUrl =
+    set && collectorNumber
+      ? `${SCRYFALL_API}/cards/${encodeURIComponent(set.toLowerCase())}/${encodeURIComponent(collectorNumber)}`
+      : null;
+  const byNameUrl = `${SCRYFALL_API}/cards/named?exact=${encodeURIComponent(name)}`;
 
-    const resp = await fetch(url);
-    if (!resp.ok) {
-      scryfallCache.set(cacheKey, null);
-      return null;
-    }
+  // Try the exact printing first, then fall back to a name lookup — set codes
+  // and collector numbers are scraped from page markup and are often wrong or
+  // in a form Scryfall does not recognise, which used to leave the card unpriced.
+  const urls = byNumberUrl ? [byNumberUrl, byNameUrl] : [byNameUrl];
 
-    const card: ScryfallCard = await resp.json();
+  for (const url of urls) {
+    const card = await fetchScryfallCard(url);
+    if (!card) continue;
     const result: ScryfallLookup = {
       id: card.id,
       scryfallPrice: extractScryfallPrice(card.prices, false),
       scryfallFoilPrice: extractScryfallPrice(card.prices, true),
     };
-    scryfallCache.set(cacheKey, result);
+    scryfallCache.set(cacheKey, { value: result, fetchedAt: Date.now() });
     return result;
+  }
+
+  scryfallCache.set(cacheKey, { value: null, fetchedAt: Date.now() });
+  return null;
+}
+
+async function fetchScryfallCard(url: string): Promise<ScryfallCard | null> {
+  try {
+    // Scryfall asks clients to send an explicit Accept header. (User-Agent is a
+    // forbidden header name for fetch(), so the browser supplies its own.)
+    const resp = await fetch(url, { headers: { Accept: "application/json" } });
+    if (!resp.ok) return null;
+    return (await resp.json()) as ScryfallCard;
   } catch {
-    scryfallCache.set(cacheKey, null);
     return null;
   }
 }
@@ -136,21 +166,21 @@ interface ManaPoolPriceData {
   foilOnly: boolean;
 }
 
+/** Is any listing of this finish actually purchasable right now? */
+function finishAvailable(variants: ManaPoolVariant[], finishId: string): boolean {
+  return variants.some((v) => v.finish_id === finishId && v.available_quantity > 0);
+}
+
 /**
- * Compute price and availability from variants for a given finish.
- * Returns the lowest price among available NM/LP variants, and total available qty.
+ * Lowest listed price for a finish, in dollars (variant prices are in cents).
+ * Only in-stock listings count — a sold-out listing's price is not obtainable.
  */
-function computeFromVariants(
-  variants: ManaPoolVariant[],
-  finishId: string
-): { price: number | null; available: boolean } {
+function lowestVariantPrice(variants: ManaPoolVariant[], finishId: string): number | null {
   const matching = variants.filter(
     (v) => v.finish_id === finishId && v.available_quantity > 0 && v.low_price > 0
   );
-  if (matching.length === 0) return { price: null, available: false };
-  const lowest = Math.min(...matching.map((v) => v.low_price));
-  const totalQty = matching.reduce((sum, v) => sum + v.available_quantity, 0);
-  return { price: lowest / 100, available: totalQty > 0 };
+  if (matching.length === 0) return null;
+  return Math.min(...matching.map((v) => v.low_price)) / 100;
 }
 
 /**
@@ -185,41 +215,35 @@ async function fetchManaPoolPrices(
         let foilPrice = product.price_cents_foil != null ? product.price_cents_foil / 100 : null;
         let etchedPrice = product.price_cents_etched != null ? product.price_cents_etched / 100 : null;
 
-        let nonFoilAvailable = product.available_quantity > 0;
-        let foilAvailable = false;
-        let etchedAvailable = false;
+        const variants = product.variants ?? [];
+        const hasVariants = variants.length > 0;
 
-        // Fall back to variants when top-level fields are empty
-        if (product.variants && product.variants.length > 0) {
-          const hasNonFoilVariants = product.variants.some((v) => v.finish_id === "NF");
-          const hasFoilVariants = product.variants.some((v) => v.finish_id === "FO");
-          const hasEtchedVariants = product.variants.some((v) => v.finish_id === "ET");
+        // Availability must be computed per finish, independently of where the
+        // price came from. Previously foil/etched availability was only ever
+        // assigned inside the `price == null` branches, so a card whose foil
+        // price came from the top-level field always reported "out of stock".
+        let nonFoilAvailable = hasVariants
+          ? finishAvailable(variants, "NF")
+          : product.available_quantity > 0;
+        let foilAvailable = hasVariants ? finishAvailable(variants, "FO") : false;
+        let etchedAvailable = hasVariants ? finishAvailable(variants, "ET") : false;
 
-          if (price == null && hasNonFoilVariants) {
-            const computed = computeFromVariants(product.variants, "NF");
-            price = computed.price;
-            nonFoilAvailable = computed.available;
-          }
-          if (foilPrice == null && hasFoilVariants) {
-            const computed = computeFromVariants(product.variants, "FO");
-            foilPrice = computed.price;
-            foilAvailable = computed.available;
-          }
-          if (etchedPrice == null && hasEtchedVariants) {
-            const computed = computeFromVariants(product.variants, "ET");
-            etchedPrice = computed.price;
-            etchedAvailable = computed.available;
-          }
-
-          // Also update non-foil availability from variants if top-level was 0
-          if (!nonFoilAvailable && hasNonFoilVariants) {
-            nonFoilAvailable = product.variants
-              .filter((v) => v.finish_id === "NF")
-              .some((v) => v.available_quantity > 0);
-          }
+        // Fall back to variants for prices the top-level fields did not provide.
+        if (hasVariants) {
+          if (price == null) price = lowestVariantPrice(variants, "NF");
+          if (foilPrice == null) foilPrice = lowestVariantPrice(variants, "FO");
+          if (etchedPrice == null) etchedPrice = lowestVariantPrice(variants, "ET");
         }
 
-        const foilOnly = !hasAnyNonFoil(product);
+        // Without a variant breakdown the product-level quantity is the only
+        // stock signal available, so let a priced finish inherit it.
+        if (!hasVariants) {
+          foilAvailable = foilPrice != null && product.available_quantity > 0;
+          etchedAvailable = etchedPrice != null && product.available_quantity > 0;
+          nonFoilAvailable = price != null && product.available_quantity > 0;
+        }
+
+        const foilOnly = isFoilOnly(product, variants);
 
         results.set(product.scryfall_id, {
           price,
@@ -239,14 +263,21 @@ async function fetchManaPoolPrices(
   return results;
 }
 
-function hasAnyNonFoil(product: ManaPoolProduct): boolean {
-  // If there's a non-foil price, it's not foil-only
-  if (product.price_cents != null) return true;
-  // Check variants for any non-foil finish
-  if (product.variants) {
-    return product.variants.some((v) => v.finish_id === "NF");
-  }
-  return true; // Default to assuming non-foil exists
+/**
+ * Whether this printing genuinely exists only in foil.
+ *
+ * Mana Pool's `variants` are live listings, so "no non-foil listing" also
+ * describes a perfectly ordinary card whose non-foil copies happen to be sold
+ * out. Claiming foil-only on that basis used to force `foil` on and lock the
+ * Foil button, so a temporary stock gap became a permanent state the user
+ * could not undo. Only claim foil-only with positive evidence: foil stock
+ * exists, no non-foil price is published, and no non-foil listing appears.
+ */
+function isFoilOnly(product: ManaPoolProduct, variants: ManaPoolVariant[]): boolean {
+  if (product.price_cents != null) return false;
+  if (variants.length === 0) return false; // no evidence either way
+  if (variants.some((v) => v.finish_id === "NF")) return false;
+  return variants.some((v) => v.finish_id === "FO" || v.finish_id === "ET");
 }
 
 /**
@@ -254,12 +285,6 @@ function hasAnyNonFoil(product: ManaPoolProduct): boolean {
  * resolve Scryfall IDs and fetch Mana Pool pricing.
  * Returns a map keyed by card ID (not name) to handle cards with the same name.
  */
-export interface PriceResult {
-  price: number | null;
-  available: boolean;
-  foilOnly?: boolean;
-}
-
 export async function fetchCardPrices(
   cards: { id: string; name: string; set?: string; collectorNumber?: string; foil?: boolean }[]
 ): Promise<Map<string, PriceResult>> {
@@ -277,12 +302,18 @@ export async function fetchCardPrices(
       : `name:${card.name.toLowerCase().trim()}`;
 
     // Check price cache first (keyed by scryfall_id + foil status)
-    const cachedLookup = scryfallCache.get(cacheKey);
+    const cachedLookup = cachedScryfall(cacheKey)?.value;
     if (cachedLookup) {
       const priceCacheKey = `${cachedLookup.id}:${isFoil ? "foil" : "nonfoil"}`;
       const cachedPrice = priceCache.get(priceCacheKey);
       if (cachedPrice && Date.now() - cachedPrice.fetchedAt < CACHE_TTL_MS) {
-        results.set(card.id, { price: cachedPrice.price, available: cachedPrice.available });
+        // Carry foilOnly through: dropping it here meant a cache hit was the one
+        // path that could never clear a stale foil-only lock.
+        results.set(card.id, {
+          price: cachedPrice.price,
+          available: cachedPrice.available,
+          foilOnly: cachedPrice.foilOnly,
+        });
         continue;
       }
     }
@@ -313,13 +344,15 @@ export async function fetchCardPrices(
 
       if (mpData) {
         foilOnly = mpData.foilOnly;
-        // Pick the right ManaPool price and availability based on foil status
+        // Availability describes the finish the user actually picked (etched
+        // counts as a foil). It must not fall back across finishes the way the
+        // price does, or a foil card reads "in stock" on non-foil inventory.
         if (isFoil) {
           price = mpData.foilPrice ?? mpData.etchedPrice ?? mpData.price;
-          available = mpData.foilAvailable || mpData.etchedAvailable || mpData.available;
+          available = mpData.foilAvailable || mpData.etchedAvailable;
         } else {
           price = mpData.price ?? mpData.foilPrice ?? mpData.etchedPrice;
-          available = mpData.available || mpData.foilAvailable || mpData.etchedAvailable;
+          available = mpData.available;
         }
       }
 

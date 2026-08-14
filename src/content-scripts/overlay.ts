@@ -1,5 +1,6 @@
-import { CardEntry, formatMassEntry } from "../shared/types";
+import { CardEntry, formatTcgPlayerEntry } from "../shared/types";
 import { tcgplayerSearchUrl, tcgplayerMassEntryUrl } from "../shared/tcgplayer";
+import { runtime, sendMessage } from "../shared/browser-api";
 
 const OVERLAY_ID = "mana-pool-shopping-overlay";
 const SCRYFALL_IMG = "https://api.scryfall.com/cards/named?exact=";
@@ -10,9 +11,11 @@ let cards: CardEntry[] = [];
 let sortMode: "recent" | "alpha" | "price" = "recent";
 
 function getStyles(): string {
+  // Note: no webfont @import here. Pulling Cinzel from fonts.googleapis.com would
+  // announce every page the user visits to a third party, and the request is
+  // blocked outright by strict host-page CSPs — so the panel falls back to a
+  // local serif stack instead.
   return `
-    @import url('https://fonts.googleapis.com/css2?family=Cinzel:wght@400;600;700&display=swap');
-
     :host {
       all: initial;
       font-family: 'Segoe UI', Roboto, -apple-system, BlinkMacSystemFont, sans-serif;
@@ -40,7 +43,7 @@ function getStyles(): string {
       color: #1a1410;
       font-size: 22px;
       font-weight: 700;
-      font-family: 'Cinzel', serif;
+      font-family: 'Cinzel', 'Palatino Linotype', 'Book Antiqua', Georgia, serif;
       cursor: pointer;
       display: flex;
       align-items: center;
@@ -432,9 +435,7 @@ function renderCardList() {
   badge.style.display = totalQty > 0 ? "flex" : "none";
 
   // Update extension badge via service worker
-  chrome.runtime
-    .sendMessage({ type: "UPDATE_BADGE", count: totalQty })
-    .catch(() => {});
+  sendMessage({ type: "UPDATE_BADGE", count: totalQty });
 
   const totalPrice = cards.reduce((s, c) => {
     if (c.manaPoolPrice != null) return s + c.manaPoolPrice * c.quantity;
@@ -444,7 +445,16 @@ function renderCardList() {
   totalInfo.textContent = `${totalQty} card${totalQty !== 1 ? "s" : ""}${priceStr}`;
 
   if (cards.length === 0) {
-    list.innerHTML = `<div class="empty-state"><div class="icon">&#x1F0CF;</div>No cards yet.<br>Click + on any card to add it.</div>`;
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    const icon = document.createElement("div");
+    icon.className = "icon";
+    icon.textContent = "🃏";
+    empty.appendChild(icon);
+    empty.append("No cards yet.");
+    empty.appendChild(document.createElement("br"));
+    empty.append("Click + on any card to add it.");
+    list.replaceChildren(empty);
     return;
   }
 
@@ -458,31 +468,93 @@ function renderCardList() {
     return b.addedAt - a.addedAt; // most recent first
   });
 
-  list.innerHTML = sorted
-    .map(
-      (c) => `
-    <div class="card-item" data-id="${c.id}" data-name="${encodeURIComponent(c.name)}"${c.set ? ` data-set="${c.set}"` : ""}${c.collectorNumber ? ` data-number="${c.collectorNumber}"` : ""}>
-      <div class="card-info">
-        <a class="card-name" href="${tcgplayerSearchUrl(c.name)}" target="_blank" data-tooltip-name="${encodeURIComponent(c.name)}">${escapeHtml(c.name)}</a>
-        <div class="card-meta">${c.set ? c.set.toUpperCase() : ""}${c.collectorNumber ? " #" + c.collectorNumber : ""} &middot; ${c.addedFrom}</div>
-        ${c.manaPoolPrice != null ? `<div class="card-price">$${(c.manaPoolPrice * c.quantity).toFixed(2)}${c.manaPoolAvailable ? "" : " · out of stock"}</div>` : c.manaPoolPrice === undefined ? `<div class="card-price loading">loading price…</div>` : `<div class="card-price">price unavailable</div>`}
-      </div>
-      <button class="foil-btn${c.foil ? " active" : ""}${c.foilOnly ? " foil-only" : ""}" data-action="foil" data-id="${c.id}" title="${c.foilOnly ? "This card is only available in foil" : "Toggle foil"}">Foil</button>
-      <div class="qty-controls">
-        <button class="qty-btn" data-action="dec" data-id="${c.id}">-</button>
-        <span class="qty-value">${c.quantity}</span>
-        <button class="qty-btn" data-action="inc" data-id="${c.id}">+</button>
-      </div>
-      <button class="delete-btn" data-action="delete" data-id="${c.id}">&times;</button>
-    </div>`,
-    )
-    .join("");
+  // Built with DOM APIs rather than an HTML string: card names, set codes and
+  // collector numbers are scraped from untrusted page DOM, and interpolating
+  // them into markup let a crafted card name break out of an attribute and
+  // inject event handlers that then fired on every other supported site.
+  list.replaceChildren(...sorted.map(buildCardRow));
 }
 
-function escapeHtml(s: string): string {
-  const div = document.createElement("div");
-  div.textContent = s;
-  return div.innerHTML;
+function buildCardRow(c: CardEntry): HTMLElement {
+  const item = document.createElement("div");
+  item.className = "card-item";
+  item.dataset.id = c.id;
+  item.dataset.name = c.name;
+  if (c.set) item.dataset.set = c.set;
+  if (c.collectorNumber) item.dataset.number = c.collectorNumber;
+
+  const info = document.createElement("div");
+  info.className = "card-info";
+
+  const nameLink = document.createElement("a");
+  nameLink.className = "card-name";
+  nameLink.href = tcgplayerSearchUrl(c.name);
+  nameLink.target = "_blank";
+  nameLink.rel = "noopener noreferrer";
+  nameLink.textContent = c.name;
+  info.appendChild(nameLink);
+
+  const meta = document.createElement("div");
+  meta.className = "card-meta";
+  const setPart = c.set ? c.set.toUpperCase() : "";
+  const numberPart = c.collectorNumber ? ` #${c.collectorNumber}` : "";
+  meta.textContent = `${setPart}${numberPart} · ${c.addedFrom}`;
+  info.appendChild(meta);
+
+  const price = document.createElement("div");
+  if (c.manaPoolPrice != null) {
+    price.className = "card-price";
+    price.textContent = `$${(c.manaPoolPrice * c.quantity).toFixed(2)}${c.manaPoolAvailable ? "" : " · out of stock"}`;
+  } else if (isPriceLoading(c)) {
+    price.className = "card-price loading";
+    price.textContent = "loading price…";
+  } else {
+    price.className = "card-price";
+    price.textContent = "price unavailable";
+  }
+  info.appendChild(price);
+  item.appendChild(info);
+
+  const foilBtn = document.createElement("button");
+  foilBtn.className = `foil-btn${c.foil ? " active" : ""}${c.foilOnly ? " foil-only" : ""}`;
+  foilBtn.dataset.action = "foil";
+  foilBtn.dataset.id = c.id;
+  foilBtn.title = c.foilOnly ? "This card is only available in foil" : "Toggle foil";
+  foilBtn.textContent = "Foil";
+  item.appendChild(foilBtn);
+
+  const qty = document.createElement("div");
+  qty.className = "qty-controls";
+  qty.appendChild(makeQtyButton("dec", "-", c.id));
+  const qtyValue = document.createElement("span");
+  qtyValue.className = "qty-value";
+  qtyValue.textContent = String(c.quantity);
+  qty.appendChild(qtyValue);
+  qty.appendChild(makeQtyButton("inc", "+", c.id));
+  item.appendChild(qty);
+
+  const del = document.createElement("button");
+  del.className = "delete-btn";
+  del.dataset.action = "delete";
+  del.dataset.id = c.id;
+  del.textContent = "×";
+  item.appendChild(del);
+
+  return item;
+}
+
+function makeQtyButton(action: string, label: string, id: string): HTMLButtonElement {
+  const btn = document.createElement("button");
+  btn.className = "qty-btn";
+  btn.dataset.action = action;
+  btn.dataset.id = id;
+  btn.textContent = label;
+  return btn;
+}
+
+/** A price is still pending until a lookup has actually written a result. */
+function isPriceLoading(c: CardEntry): boolean {
+  return c.manaPoolPrice === undefined || c.priceStale === true;
 }
 
 function setupEvents() {
@@ -508,9 +580,7 @@ function setupEvents() {
   fab.addEventListener("click", () => {
     expanded = !expanded;
     panel.classList.toggle("open", expanded);
-    chrome.runtime
-      .sendMessage({ type: "SET_OVERLAY_EXPANDED", expanded })
-      .catch(() => {});
+    sendMessage({ type: "SET_OVERLAY_EXPANDED", expanded });
   });
 
   // Card list interactions (delegated)
@@ -522,24 +592,13 @@ function setupEvents() {
     const action = btn.dataset.action;
     const id = btn.dataset.id!;
 
+    // Send a delta, not an absolute quantity: `cards` is only refreshed when a
+    // CARDS_UPDATED broadcast arrives, so two fast clicks both computed from
+    // the same stale value and the second silently undid the first.
     if (action === "inc") {
-      const card = cards.find((c) => c.id === id);
-      if (card) {
-        (typeof browser !== "undefined" ? browser.runtime : chrome.runtime).sendMessage({
-          type: "UPDATE_QUANTITY",
-          id,
-          quantity: card.quantity + 1,
-        });
-      }
+      sendMessage({ type: "ADJUST_QUANTITY", id, delta: 1 });
     } else if (action === "dec") {
-      const card = cards.find((c) => c.id === id);
-      if (card) {
-        (typeof browser !== "undefined" ? browser.runtime : chrome.runtime).sendMessage({
-          type: "UPDATE_QUANTITY",
-          id,
-          quantity: card.quantity - 1,
-        });
-      }
+      sendMessage({ type: "ADJUST_QUANTITY", id, delta: -1 });
     } else if (action === "foil") {
       const card = cards.find((c) => c.id === id);
       if (card?.foilOnly) {
@@ -554,9 +613,9 @@ function setupEvents() {
         setTimeout(() => toast.remove(), 2000);
         return;
       }
-      (typeof browser !== "undefined" ? browser.runtime : chrome.runtime).sendMessage({ type: "TOGGLE_FOIL", id });
+      sendMessage({ type: "TOGGLE_FOIL", id });
     } else if (action === "delete") {
-      (typeof browser !== "undefined" ? browser.runtime : chrome.runtime).sendMessage({ type: "REMOVE_CARD", id });
+      sendMessage({ type: "REMOVE_CARD", id });
     }
   });
 
@@ -571,12 +630,14 @@ function setupEvents() {
       const set = cardEl.dataset.set;
       const num = cardEl.dataset.number;
 
+      // set/number/name come from scraped page content, so path-encode them —
+      // otherwise a crafted value could redirect the tooltip off api.scryfall.com.
       if (set && num) {
         // Use set/number for exact printing
-        tooltipImg.src = `https://api.scryfall.com/cards/${set.toLowerCase()}/${num}?format=image&version=normal`;
+        tooltipImg.src = `https://api.scryfall.com/cards/${encodeURIComponent(set.toLowerCase())}/${encodeURIComponent(num)}?format=image&version=normal`;
       } else {
         // Fall back to name-based lookup
-        const name = decodeURIComponent(cardEl.dataset.name || "");
+        const name = cardEl.dataset.name || "";
         if (!name) return;
         tooltipImg.src = `${SCRYFALL_IMG}${encodeURIComponent(name)}&format=image&version=normal`;
       }
@@ -602,7 +663,7 @@ function setupEvents() {
   // Action buttons
   overlayRoot.getElementById("btn-tcgplayer")!.addEventListener("click", () => {
     if (cards.length === 0) return;
-    const massEntryText = formatMassEntry(cards);
+    const massEntryText = formatTcgPlayerEntry(cards);
     navigator.clipboard.writeText(massEntryText).then(() => {
       showToast("Card list copied — paste into TCGPlayer Mass Entry");
     }).catch(() => {
@@ -613,16 +674,17 @@ function setupEvents() {
 
   overlayRoot.getElementById("btn-clear")!.addEventListener("click", () => {
     if (cards.length === 0) return;
-    (typeof browser !== "undefined" ? browser.runtime : chrome.runtime).sendMessage({ type: "CLEAR_CARDS" });
+    sendMessage({ type: "CLEAR_CARDS" });
   });
 }
 
+let initialized = false;
+
 export function initOverlay() {
-  console.log("[ManaDrain] initOverlay called", {
-    bodyChildren: document.body?.children.length,
-    existingHost: !!document.getElementById(OVERLAY_ID),
-    url: location.href,
-  });
+  // Guard on a module flag as well as the host element: without it, a second
+  // call before the host is attached (or after the host page removes it) would
+  // register a duplicate onMessage listener and re-render the list twice per update.
+  if (initialized) return;
   if (document.getElementById(OVERLAY_ID)) return;
 
   if (!document.body) {
@@ -636,6 +698,8 @@ export function initOverlay() {
     return;
   }
 
+  initialized = true;
+
   const host = document.createElement("div");
   host.id = OVERLAY_ID;
   host.style.cssText =
@@ -644,26 +708,34 @@ export function initOverlay() {
 
   // Using mode: 'open' is generally safer for content scripts in some browser versions
   overlayRoot = host.attachShadow({ mode: "open" });
+  // Static markup only — every value that comes from a page or from storage is
+  // inserted later via textContent/dataset in buildCardRow().
   overlayRoot.innerHTML = buildHTML();
 
   setupEvents();
 
   // Load initial state
-  (typeof browser !== "undefined" ? browser.runtime : chrome.runtime).sendMessage({ type: "GET_CARDS" }, (response) => {
-    if (response?.cards) {
-      cards = response.cards;
-      renderCardList();
-    }
-    if (response?.overlayExpanded) {
-      expanded = true;
-      overlayRoot?.getElementById("panel")?.classList.add("open");
-    }
-  });
+  sendMessage<{ cards?: CardEntry[]; overlayExpanded?: boolean }>({ type: "GET_CARDS" }).then(
+    (response) => {
+      if (response?.cards) {
+        cards = response.cards;
+        renderCardList();
+        // The page's own buttons were built before this response arrived, so
+        // they still show "+" for cards already in the list. Sync them now —
+        // previously only a CARDS_UPDATED broadcast did this, which never
+        // fires on a plain page load.
+        cardUpdateListeners.forEach((cb) => cb());
+      }
+      if (response?.overlayExpanded) {
+        expanded = true;
+        overlayRoot?.getElementById("panel")?.classList.add("open");
+      }
+    },
+  );
 
   // Listen for card updates from service worker
-  const runtime = typeof browser !== "undefined" ? browser.runtime : chrome.runtime;
-  runtime.onMessage.addListener((msg) => {
-    if (msg.type === "CARDS_UPDATED") {
+  runtime.onMessage.addListener((msg: any) => {
+    if (msg?.type === "CARDS_UPDATED") {
       cards = msg.cards;
       renderCardList();
       cardUpdateListeners.forEach((cb) => cb());
@@ -676,7 +748,7 @@ export function getCards(): CardEntry[] {
 }
 
 export function removeCardById(id: string) {
-  (typeof browser !== "undefined" ? browser.runtime : chrome.runtime).sendMessage({ type: "REMOVE_CARD", id });
+  sendMessage({ type: "REMOVE_CARD", id });
 }
 
 const cardUpdateListeners: Array<() => void> = [];
@@ -690,16 +762,13 @@ export function addCardFromSite(
   collectorNumber?: string,
   source?: string,
 ) {
-  (typeof browser !== "undefined" ? browser.runtime : chrome.runtime).sendMessage(
-    {
-      type: "ADD_CARD",
-      card: {
-        name,
-        set,
-        collectorNumber,
-        addedFrom: source || window.location.hostname,
-      },
+  sendMessage({
+    type: "ADD_CARD",
+    card: {
+      name,
+      set,
+      collectorNumber,
+      addedFrom: source || window.location.hostname,
     },
-    () => showToast(`Added: ${name}`),
-  );
+  }).then(() => showToast(`Added: ${name}`));
 }

@@ -1,26 +1,32 @@
-import { CardEntry, formatMassEntry } from "../shared/types";
+import { CardEntry, formatMassEntry, formatTcgPlayerEntry } from "../shared/types";
 import { tcgplayerMassEntryUrl } from "../shared/tcgplayer";
 import { EXPORT_FORMATS } from "../shared/exportFormats";
+import { api, runtime, sendMessage } from "../shared/browser-api";
 
 let cards: CardEntry[] = [];
 
-const cardList = document.getElementById("card-list")!;
-const emptyState = document.getElementById("empty-state")!;
-const cardCount = document.getElementById("card-count")!;
-const toast = document.getElementById("toast")!;
-const exportBtn = document.getElementById("btn-export")!;
-const exportMenu = document.getElementById("export-menu")!;
+/**
+ * Every element below exists in popup.html. Fail loudly and visibly rather than
+ * letting a `!` assertion throw a bare TypeError that silently kills the whole
+ * script and leaves the user with a dead popup.
+ */
+function required<T extends HTMLElement>(id: string): T {
+  const el = document.getElementById(id) as T | null;
+  if (!el) throw new Error(`ManaDrain popup: missing #${id} in popup.html`);
+  return el;
+}
+
+const cardList = required("card-list");
+const emptyState = required("empty-state");
+const cardCount = required("card-count");
+const toast = required("toast");
+const exportBtn = required("btn-export");
+const exportMenu = required("export-menu");
 
 function showToast(msg: string) {
   toast.textContent = msg;
   toast.classList.add("show");
   setTimeout(() => toast.classList.remove("show"), 1800);
-}
-
-function escapeHtml(s: string): string {
-  const d = document.createElement("div");
-  d.textContent = s;
-  return d.innerHTML;
 }
 
 function render() {
@@ -47,23 +53,70 @@ function render() {
   items.forEach((i) => i.remove());
 
   for (const c of cards) {
-    const div = document.createElement("div");
-    div.className = "card-item";
-    div.innerHTML = `
-      <div class="card-info">
-        <div class="card-name">${escapeHtml(c.name)}</div>
-        <div class="card-meta">${c.set ? c.set.toUpperCase() : ""}${c.collectorNumber ? " #" + c.collectorNumber : ""} &middot; ${escapeHtml(c.addedFrom)}</div>
-        ${c.manaPoolPrice != null ? `<div class="card-price">$${(c.manaPoolPrice * c.quantity).toFixed(2)}${c.manaPoolAvailable ? "" : " · out of stock"}</div>` : c.manaPoolPrice === undefined ? `<div class="card-price loading">loading price…</div>` : `<div class="card-price">price unavailable</div>`}
-      </div>
-      <div class="qty-controls">
-        <button class="qty-btn" data-action="dec" data-id="${c.id}">-</button>
-        <span class="qty-value">${c.quantity}</span>
-        <button class="qty-btn" data-action="inc" data-id="${c.id}">+</button>
-      </div>
-      <button class="delete-btn" data-action="delete" data-id="${c.id}">&times;</button>
-    `;
-    cardList.appendChild(div);
+    cardList.appendChild(buildCardRow(c));
   }
+}
+
+/**
+ * Built with DOM APIs, not an HTML string. The popup is an extension-origin
+ * page, so interpolating scraped card data (names, set codes, collector
+ * numbers) into markup would let a crafted card name run script with the
+ * extension's own privileges.
+ */
+function buildCardRow(c: CardEntry): HTMLElement {
+  const div = document.createElement("div");
+  div.className = "card-item";
+
+  const info = document.createElement("div");
+  info.className = "card-info";
+
+  const name = document.createElement("div");
+  name.className = "card-name";
+  name.textContent = c.name;
+  info.appendChild(name);
+
+  const meta = document.createElement("div");
+  meta.className = "card-meta";
+  const setPart = c.set ? c.set.toUpperCase() : "";
+  const numberPart = c.collectorNumber ? ` #${c.collectorNumber}` : "";
+  meta.textContent = `${setPart}${numberPart} · ${c.addedFrom}`;
+  info.appendChild(meta);
+
+  const price = document.createElement("div");
+  if (c.manaPoolPrice != null) {
+    price.className = "card-price";
+    price.textContent = `$${(c.manaPoolPrice * c.quantity).toFixed(2)}${c.manaPoolAvailable ? "" : " · out of stock"}`;
+  } else if (c.manaPoolPrice === undefined || c.priceStale) {
+    price.className = "card-price loading";
+    price.textContent = "loading price…";
+  } else {
+    price.className = "card-price";
+    price.textContent = "price unavailable";
+  }
+  info.appendChild(price);
+  div.appendChild(info);
+
+  const qty = document.createElement("div");
+  qty.className = "qty-controls";
+  qty.appendChild(makeActionButton("qty-btn", "dec", "-", c.id));
+  const qtyValue = document.createElement("span");
+  qtyValue.className = "qty-value";
+  qtyValue.textContent = String(c.quantity);
+  qty.appendChild(qtyValue);
+  qty.appendChild(makeActionButton("qty-btn", "inc", "+", c.id));
+  div.appendChild(qty);
+
+  div.appendChild(makeActionButton("delete-btn", "delete", "×", c.id));
+  return div;
+}
+
+function makeActionButton(className: string, action: string, label: string, id: string): HTMLButtonElement {
+  const btn = document.createElement("button");
+  btn.className = className;
+  btn.dataset.action = action;
+  btn.dataset.id = id;
+  btn.textContent = label;
+  return btn;
 }
 
 // Event delegation for card actions
@@ -75,27 +128,21 @@ cardList.addEventListener("click", (e) => {
   const action = btn.dataset.action;
   const id = btn.dataset.id!;
 
+  // Relative, not absolute — see storage.adjustQuantity.
   if (action === "inc") {
-    const card = cards.find((c) => c.id === id);
-    if (card) {
-      (typeof browser !== "undefined" ? browser.runtime : chrome.runtime).sendMessage({ type: "UPDATE_QUANTITY", id, quantity: card.quantity + 1 });
-    }
+    sendMessage({ type: "ADJUST_QUANTITY", id, delta: 1 });
   } else if (action === "dec") {
-    const card = cards.find((c) => c.id === id);
-    if (card) {
-      (typeof browser !== "undefined" ? browser.runtime : chrome.runtime).sendMessage({ type: "UPDATE_QUANTITY", id, quantity: card.quantity - 1 });
-    }
+    sendMessage({ type: "ADJUST_QUANTITY", id, delta: -1 });
   } else if (action === "delete") {
-    (typeof browser !== "undefined" ? browser.runtime : chrome.runtime).sendMessage({ type: "REMOVE_CARD", id });
+    sendMessage({ type: "REMOVE_CARD", id });
   }
 });
 
-const runtime = typeof browser !== "undefined" ? browser.runtime : chrome.runtime;
-const tabs = typeof browser !== "undefined" ? browser.tabs : chrome.tabs;
+const tabs = api.tabs;
 
 document.getElementById("btn-tcgplayer")!.addEventListener("click", () => {
   if (cards.length === 0) return;
-  const text = formatMassEntry(cards);
+  const text = formatTcgPlayerEntry(cards);
   navigator.clipboard.writeText(text)
     .then(() => showToast("Card list copied — paste into TCGPlayer Mass Entry"))
     .catch(() => showToast("Opened TCGPlayer Mass Entry"));
@@ -104,7 +151,7 @@ document.getElementById("btn-tcgplayer")!.addEventListener("click", () => {
 
 document.getElementById("btn-clear")!.addEventListener("click", () => {
   if (cards.length === 0) return;
-  (typeof browser !== "undefined" ? browser.runtime : chrome.runtime).sendMessage({ type: "CLEAR_CARDS" });
+  sendMessage({ type: "CLEAR_CARDS" });
 });
 
 document.getElementById("btn-copy-text")!.addEventListener("click", () => {
@@ -121,8 +168,16 @@ function downloadText(filename: string, mimeType: string, content: string) {
   const a = document.createElement("a");
   a.href = url;
   a.download = filename;
+  // Firefox ignores clicks on anchors that are not in the document, and revoking
+  // the object URL in the same tick can cancel an in-flight download — so attach
+  // the anchor, click it, and revoke on the next turn of the event loop.
+  a.style.display = "none";
+  document.body.appendChild(a);
   a.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => {
+    a.remove();
+    URL.revokeObjectURL(url);
+  }, 0);
 }
 
 function buildExportMenu() {
@@ -156,7 +211,11 @@ exportBtn.addEventListener("click", (e) => {
 });
 
 document.addEventListener("click", (e) => {
-  if (!exportMenu.contains(e.target as Node) && e.target !== exportBtn) {
+  const target = e.target as Node;
+  // `contains` rather than identity: clicking a child of the export button
+  // (e.g. the ▾ glyph if it is ever wrapped) must not close the menu the same
+  // click just opened, which would leave aria-expanded out of sync.
+  if (!exportMenu.contains(target) && !exportBtn.contains(target)) {
     closeExportMenu();
   }
 });
@@ -185,7 +244,7 @@ exportMenu.addEventListener("click", (e) => {
 });
 
 // Load cards
-(typeof browser !== "undefined" ? browser.runtime : chrome.runtime).sendMessage({ type: "GET_CARDS" }, (response) => {
+sendMessage<{ cards?: CardEntry[] }>({ type: "GET_CARDS" }).then((response) => {
   if (response?.cards) {
     cards = response.cards;
     render();

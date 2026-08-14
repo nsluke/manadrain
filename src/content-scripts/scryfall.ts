@@ -4,6 +4,13 @@ import { makeCardId } from "../shared/types";
 const SOURCE = "scryfall.com";
 const PROCESSED_ATTR = "data-mana-pool-processed";
 const BTN_ATTR = "data-mana-pool-btn";
+/**
+ * Marks grid tiles whose button is created on mouseenter and destroyed on
+ * mouseleave. Only those may have an unselected button removed on refresh —
+ * a card detail page's button is created once and must never be reaped, or the
+ * page is left with no way to add the card at all.
+ */
+const HOVER_ATTR = "data-mp-hover";
 
 function parseCardUrl(url: string): { set: string; collectorNumber: string; name: string } | null {
   // Pattern: /card/{set}/{collectorNumber}/{name}
@@ -145,6 +152,12 @@ function processCardPage() {
       container.style.position = "relative";
     }
 
+    // Stamp the container too, so refreshButtonStates can rebuild this button
+    // if the page re-renders the card image.
+    container.setAttribute("data-mp-name", name);
+    container.setAttribute("data-mp-set", parsed.set);
+    container.setAttribute("data-mp-number", parsed.collectorNumber);
+
     container.appendChild(createToggleButton(name, parsed.set, parsed.collectorNumber));
   }
 
@@ -202,6 +215,7 @@ function processSearchResults() {
     el.setAttribute("data-mp-name", cardName);
     el.setAttribute("data-mp-set", parsed.set);
     el.setAttribute("data-mp-number", parsed.collectorNumber);
+    el.setAttribute(HOVER_ATTR, "true");
 
     // If already in list, show selected button immediately
     if (isCardInList(cardName, parsed.set, parsed.collectorNumber)) {
@@ -236,9 +250,10 @@ function refreshButtonStates() {
     const selected = isCardInList(name, set, num);
     setButtonState(btn, selected);
 
-    // On search pages, remove unselected buttons that aren't hovered
+    // On search pages, remove unselected buttons that aren't hovered. Detail
+    // pages are not hover-managed, so their button must survive the refresh.
     const container = btn.closest(`[${PROCESSED_ATTR}]`) as HTMLElement | null;
-    if (container && !selected && !container.matches(":hover")) {
+    if (container?.hasAttribute(HOVER_ATTR) && !selected && !container.matches(":hover")) {
       btn.remove();
     }
   }
@@ -250,9 +265,11 @@ function refreshButtonStates() {
     const name = el.getAttribute("data-mp-name");
     const set = el.getAttribute("data-mp-set") || undefined;
     const num = el.getAttribute("data-mp-number") || undefined;
-    if (name && isCardInList(name, set, num)) {
-      el.appendChild(createToggleButton(name, set, num));
-    }
+    if (!name) continue;
+    // Hover tiles only get a button back when the card is in the list; a detail
+    // page always keeps one so the card can still be added.
+    if (el.hasAttribute(HOVER_ATTR) && !isCardInList(name, set, num)) continue;
+    el.appendChild(createToggleButton(name, set, num));
   }
 }
 

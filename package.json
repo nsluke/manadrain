@@ -10,7 +10,8 @@
     "watch": "node build.mjs --watch --target=chrome",
     "watch:firefox": "node build.mjs --watch --target=firefox",
     "run:firefox": "npm run build:firefox && web-ext run --source-dir dist-firefox",
-    "test": "vitest run"
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
     "@types/chrome": "^0.1.37",

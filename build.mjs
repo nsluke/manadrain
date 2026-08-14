@@ -1,5 +1,5 @@
 import * as esbuild from "esbuild";
-import { cpSync, mkdirSync } from "fs";
+import { cpSync, mkdirSync, watch as watch_fs } from "fs";
 
 const watch = process.argv.includes("--watch");
 const targetArg = process.argv.find((a) => a.startsWith("--target="));
@@ -23,41 +23,66 @@ const entryPoints = [
   { in: "src/content-scripts/manapool.ts", out: "content-scripts/manapool" },
 ];
 
-async function buildForBrowser(browser) {
-  const outDir = browser === "firefox" ? "dist-firefox" : "dist-chrome";
-  const esbuildTarget = browser === "firefox" ? "firefox111" : "chrome120";
+const staticAssets = [
+  ["src/popup/popup.html", "popup/popup.html"],
+  ["src/popup/popup.css", "popup/popup.css"],
+  ["src/print/print.html", "print/print.html"],
+  ["src/print/print.css", "print/print.css"],
+];
 
-  for (const entry of entryPoints) {
-    const ctx = await esbuild.context({
-      ...commonOptions,
-      target: esbuildTarget,
-      entryPoints: [entry.in],
-      outfile: `${outDir}/${entry.out}.js`,
-    });
-    if (watch) {
-      await ctx.watch();
-      console.log(`[${browser}] Watching ${entry.in}...`);
-    } else {
-      await ctx.rebuild();
-      ctx.dispose();
-    }
-  }
-
-  // Copy static assets
+function copyStaticAssets(browser, outDir) {
   mkdirSync(`${outDir}/popup`, { recursive: true });
   mkdirSync(`${outDir}/print`, { recursive: true });
   mkdirSync(`${outDir}/icons`, { recursive: true });
 
   const manifestSrc = browser === "firefox" ? "manifest.firefox.json" : "manifest.json";
   cpSync(manifestSrc, `${outDir}/manifest.json`);
-  cpSync("src/popup/popup.html", `${outDir}/popup/popup.html`);
-  cpSync("src/popup/popup.css", `${outDir}/popup/popup.css`);
-  cpSync("src/print/print.html", `${outDir}/print/print.html`);
-  cpSync("src/print/print.css", `${outDir}/print/print.css`);
+  for (const [from, to] of staticAssets) {
+    cpSync(from, `${outDir}/${to}`);
+  }
   cpSync("icons", `${outDir}/icons`, { recursive: true });
+}
 
-  if (!watch) {
+async function buildForBrowser(browser) {
+  const outDir = browser === "firefox" ? "dist-firefox" : "dist-chrome";
+  const esbuildTarget = browser === "firefox" ? "firefox128" : "chrome120";
+
+  const ctx = await esbuild.context({
+    ...commonOptions,
+    target: esbuildTarget,
+    entryPoints: entryPoints.map((e) => ({ in: e.in, out: e.out })),
+    outdir: outDir,
+  });
+
+  if (watch) {
+    await ctx.watch();
+    console.log(`[${browser}] Watching src/ ...`);
+  } else {
+    await ctx.rebuild();
+    await ctx.dispose();
+  }
+
+  copyStaticAssets(browser, outDir);
+
+  if (watch) {
+    // esbuild only watches the files reachable from the entry points, so
+    // manifest/HTML/CSS edits would otherwise never reach the output directory.
+    watchFile(["manifest.json", "manifest.firefox.json", ...staticAssets.map(([from]) => from)], () => {
+      copyStaticAssets(browser, outDir);
+      console.log(`[${browser}] Static assets re-copied`);
+    });
+  } else {
     console.log(`[${browser}] Build complete → ${outDir}/`);
+  }
+}
+
+function watchFile(paths, onChange) {
+  let pending = null;
+  for (const path of paths) {
+    watch_fs(path, { persistent: true }, () => {
+      if (pending) clearTimeout(pending);
+      pending = setTimeout(onChange, 50);
+    });
   }
 }
 

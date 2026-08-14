@@ -79,6 +79,22 @@ function createAddButton(onClick: () => void): HTMLElement {
   return btn;
 }
 
+/**
+ * Walk up from a card image to the closest ancestor that still wraps only that
+ * one card image. Anything holding more than one card image is a grid, not a
+ * card, and must not be claimed for a single button.
+ */
+function nearestCardContainer(img: HTMLImageElement): HTMLElement | null {
+  const selector = "a, .card, .cardlink, [class*='card']";
+  let candidate: HTMLElement | null = img.closest<HTMLElement>(selector);
+
+  while (candidate) {
+    if (candidate.querySelectorAll("img").length <= 1) return candidate;
+    candidate = candidate.parentElement?.closest<HTMLElement>(selector) ?? null;
+  }
+  return img.parentElement;
+}
+
 function processCards() {
   // EDHREC shows cards in multiple formats:
   // 1. Card image links (hover to see card) — img elements inside anchors
@@ -105,14 +121,19 @@ function processCards() {
 
     if (!isCardImage) continue;
     if (img.hasAttribute(PROCESSED_ATTR)) continue;
-    img.setAttribute(PROCESSED_ATTR, "true");
 
-    // Find or create a positioned container
-    const container = img.closest("a, .card, .cardlink, [class*='card']") || img.parentElement;
+    // Find or create a positioned container. Prefer the tightest wrapper that
+    // holds exactly this image: `[class*='card']` also matches grid wrappers
+    // like `.card-grid`, and claiming one of those for the first image left
+    // every other card in that grid permanently button-less.
+    const container = nearestCardContainer(img);
     if (!container) continue;
 
-    const el = container as HTMLElement;
+    const el = container;
     if (el.hasAttribute(PROCESSED_ATTR)) continue;
+    // Only mark the image once we know it has a usable container, so an image
+    // we skipped can still be picked up on a later pass.
+    img.setAttribute(PROCESSED_ATTR, "true");
     el.setAttribute(PROCESSED_ATTR, "true");
 
     const computed = window.getComputedStyle(el);

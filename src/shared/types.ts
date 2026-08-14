@@ -10,6 +10,10 @@ export interface CardEntry {
   foilOnly?: boolean;
   manaPoolPrice?: number | null;
   manaPoolAvailable?: boolean | null;
+  /** Set when the stored price no longer matches the card's options (e.g. foil was toggled). */
+  priceStale?: boolean;
+  /** When the stored price was last fetched, so failed lookups can be retried. */
+  pricedAt?: number;
 }
 
 export interface StorageData {
@@ -21,6 +25,7 @@ export type MessageType =
   | { type: "ADD_CARD"; card: Omit<CardEntry, "id" | "quantity" | "addedAt"> }
   | { type: "REMOVE_CARD"; id: string }
   | { type: "UPDATE_QUANTITY"; id: string; quantity: number }
+  | { type: "ADJUST_QUANTITY"; id: string; delta: number }
   | { type: "TOGGLE_FOIL"; id: string }
   | { type: "GET_CARDS" }
   | { type: "CLEAR_CARDS" }
@@ -36,6 +41,17 @@ export function makeCardId(name: string, set?: string, collectorNumber?: string)
   return parts.join("__");
 }
 
+/**
+ * TCGPlayer's Mass Entry box matches on `<quantity> <card name>` and treats a
+ * bracketed token as a full set *name*. Feeding it Mana Pool's syntax
+ * (`1 Sol Ring [C21] 263 *F*`) makes every line fail to match, so the "Buy on
+ * TCGPlayer" button silently produced an empty cart.
+ */
+export function formatTcgPlayerEntry(cards: CardEntry[]): string {
+  return cards.map((c) => `${c.quantity} ${c.name}`).join("\n");
+}
+
+/** Mana Pool mass-entry syntax: `1 Name [SET] 123 *F*`. */
 export function formatMassEntry(cards: CardEntry[]): string {
   return cards
     .map((c) => {
