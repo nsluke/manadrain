@@ -85,9 +85,32 @@ npm run build          # Build both dist-chrome/ and dist-firefox/
 npm run build:chrome   # Chrome only
 npm run build:firefox  # Firefox only
 npm run watch          # Rebuild dist-chrome/ on file changes
-npm test               # Run tests
 npm run typecheck      # Type-check without emitting
+npm test               # Unit + DOM tests (fast, no browser)
+npm run test:e2e       # End-to-end in real Chrome and Firefox
+npm run test:all       # typecheck + unit + e2e
 ```
+
+### Testing
+
+Three layers:
+
+| Layer | Command | What it covers |
+|-------|---------|----------------|
+| Unit / DOM | `npm test` | Pure logic plus content scripts against a simulated DOM. Runs the message-passing paths twice — once with Chrome's promise-based `chrome.*`, once with Firefox's promise `browser.*` + callback-style `chrome.*` — so cross-browser API bugs surface without a browser. |
+| E2E Chrome | `npm run test:e2e:chrome` | Real Chromium with the extension loaded: injection, storage, badge, popup sync, print page, XSS and permission checks. |
+| E2E Firefox | `npm run test:e2e:firefox` | Real Firefox with the extension installed as a temporary add-on: injection and the full content script → background → storage → overlay round trip. |
+
+Both E2E suites are hermetic — every request is served from a local fixture and
+anything escaping to the real network fails the run. Site pages are served on
+the real hostnames (via request interception in Chrome, a local proxy in
+Firefox) because the manifest only injects on those origins.
+
+Firefox notes: extensions need the full `dist-firefox` build packaged as an XPI,
+which `test:e2e:firefox` does automatically. Geckodriver refuses to navigate to
+`moz-extension://` URLs, so the popup and print pages are not driven in Firefox;
+their behaviour under Firefox's API shape is covered by the dual-shape unit
+tests instead.
 
 After rebuilding, reload the extension in `chrome://extensions/`.
 
