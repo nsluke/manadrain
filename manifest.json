@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "ManaDrain - MTG Shopping List",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Collect Magic: The Gathering cards from popular MTG sites into a shopping list. Buy on TCGPlayer with one click.",
   "permissions": ["storage"],
   "host_permissions": ["https://manapool.com/*", "https://api.scryfall.com/*"],
@@ -23,11 +23,13 @@
   "content_scripts": [
     {
       "matches": ["*://*.scryfall.com/*"],
+      "css": ["content-scripts/page.css"],
       "js": ["content-scripts/scryfall.js"],
       "run_at": "document_idle"
     },
     {
       "matches": ["*://*.edhrec.com/*"],
+      "css": ["content-scripts/page.css"],
       "js": ["content-scripts/edhrec.js"],
       "run_at": "document_idle"
     },
@@ -39,11 +41,13 @@
     },
     {
       "matches": ["*://*.botbox.dev/*"],
+      "css": ["content-scripts/page.css"],
       "js": ["content-scripts/botbox.js"],
       "run_at": "document_idle"
     },
     {
       "matches": ["*://*.manapool.com/*"],
+      "css": ["content-scripts/page.css"],
       "js": ["content-scripts/manapool.js"],
       "run_at": "document_idle"
     }

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { makeCardId, formatMassEntry, CardEntry } from "./types";
+import { makeCardId, describePrinting, formatMassEntry, CardEntry } from "./types";
 
 describe("makeCardId", () => {
   it("creates id from name only", () => {
@@ -61,5 +61,22 @@ describe("formatMassEntry", () => {
       makeCard({ name: "Command Tower", set: "sld", collectorNumber: "1496★" }),
     ];
     expect(formatMassEntry(cards)).toBe("4 Lightning Bolt [LEA] 161\n1 Command Tower [SLD] 1496");
+  });
+});
+
+describe("describePrinting", () => {
+  it("joins set, collector number and source", () => {
+    expect(describePrinting({ set: "c21", collectorNumber: "263", addedFrom: "scryfall.com" })).toBe(
+      "C21 #263 · scryfall.com",
+    );
+  });
+
+  it("shows only the source for a card with no printing", () => {
+    // These rows used to start with a stray "· ".
+    expect(describePrinting({ addedFrom: "edhrec.com" })).toBe("edhrec.com");
+  });
+
+  it("copes with a set and no collector number", () => {
+    expect(describePrinting({ set: "c21", addedFrom: "scryfall.com" })).toBe("C21 · scryfall.com");
   });
 });

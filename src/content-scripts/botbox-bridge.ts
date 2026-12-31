@@ -33,7 +33,7 @@ function stampCardData() {
 setInterval(stampCardData, 500);
 
 // Also fire on DOM changes in the pack area
-const packArea = document.getElementById("packarea") || document.body;
+const packArea = document.getElementById("pack") || document.getElementById("packarea") || document.body;
 new MutationObserver(() => {
   setTimeout(stampCardData, 100);
 }).observe(packArea, { childList: true, subtree: true });

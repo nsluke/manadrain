@@ -28,11 +28,13 @@ const staticAssets = [
   ["src/popup/popup.css", "popup/popup.css"],
   ["src/print/print.html", "print/print.html"],
   ["src/print/print.css", "print/print.css"],
+  ["src/content-scripts/page.css", "content-scripts/page.css"],
 ];
 
 function copyStaticAssets(browser, outDir) {
   mkdirSync(`${outDir}/popup`, { recursive: true });
   mkdirSync(`${outDir}/print`, { recursive: true });
+  mkdirSync(`${outDir}/content-scripts`, { recursive: true });
   mkdirSync(`${outDir}/icons`, { recursive: true });
 
   const manifestSrc = browser === "firefox" ? "manifest.firefox.json" : "manifest.json";

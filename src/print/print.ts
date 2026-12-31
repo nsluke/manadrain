@@ -4,6 +4,12 @@ import { loadCards } from "../shared/storage";
 const CARDS_PER_SHEET = 9;
 
 function imageUrlFor(card: CardEntry): string {
+  // The background resolves a direct CDN URL when it prices a card; asking for
+  // the print-sized rendition of that is one request instead of an API
+  // redirect per copy.
+  if (card.imageUrl && card.imageUrl.includes("/normal/")) {
+    return card.imageUrl.replace("/normal/", "/large/");
+  }
   if (card.set && card.collectorNumber) {
     return `https://api.scryfall.com/cards/${encodeURIComponent(card.set.toLowerCase())}/${encodeURIComponent(card.collectorNumber)}?format=image&version=large`;
   }
@@ -59,13 +65,13 @@ function loadImages(queue: PendingImage[], onProgress: (done: number, total: num
 
 function renderSheets(cards: CardEntry[], showCutLines: boolean, pending: PendingImage[]) {
   const sheets = document.getElementById("sheets")!;
-  sheets.innerHTML = "";
+  sheets.replaceChildren();
   const expanded = expandByQuantity(cards);
 
   if (expanded.length === 0) {
     const empty = document.createElement("p");
-    empty.style.cssText = "padding: 40px; color: #8b82a8; text-align: center;";
-    empty.textContent = "No cards in your list. Add some from Scryfall, EDHREC, or BotBox first.";
+    empty.className = "empty";
+    empty.textContent = "No cards in your list. Add some from Scryfall, EDHREC, BotBox or Mana Pool first.";
     sheets.appendChild(empty);
     document.getElementById("page-info")!.textContent = "0 cards";
     return 0;

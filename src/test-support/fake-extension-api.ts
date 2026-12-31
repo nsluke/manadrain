@@ -23,6 +23,10 @@ export interface FakeEnv {
   store: Record<string, unknown>;
   /** Every message that reached the bus, for assertions. */
   sent: any[];
+  /** URLs passed to tabs.create, in order. */
+  openedTabs: string[];
+  /** Arguments of every action.setBadge* call, keyed by method name. */
+  badge: Record<string, any>;
   /** Register a handler standing in for the service worker. */
   setBackgroundHandler(handler: Listener): void;
   /** Listeners registered by page/content-script contexts. */
@@ -78,6 +82,13 @@ function callbackStorage(store: Record<string, unknown>) {
 export function installFakeExtensionApi(shape: BrowserShape): FakeEnv {
   const store: Record<string, unknown> = {};
   const sent: any[] = [];
+  const openedTabs: string[] = [];
+  const badge: Record<string, any> = {};
+  const action = {
+    setBadgeText: (details: any) => void (badge.text = details),
+    setBadgeBackgroundColor: (details: any) => void (badge.backgroundColor = details),
+    setBadgeTextColor: (details: any) => void (badge.textColor = details),
+  };
   const listeners: Listener[] = [];
   let background: Listener | null = null;
 
@@ -132,9 +143,12 @@ export function installFakeExtensionApi(shape: BrowserShape): FakeEnv {
           l(message, { id: "test" }, () => {});
         }
       },
-      create: async () => ({ id: 2 }),
+      create: async (options: { url: string }) => {
+        openedTabs.push(options.url);
+        return { id: 2 };
+      },
     },
-    action: { setBadgeText: () => {}, setBadgeBackgroundColor: () => {} },
+    action,
   };
 
   if (shape === "chrome") {
@@ -170,12 +184,13 @@ export function installFakeExtensionApi(shape: BrowserShape): FakeEnv {
           cb?.();
           return undefined as any;
         },
-        create(_o: any, cb?: () => void) {
+        create(options: { url: string }, cb?: () => void) {
+          openedTabs.push(options.url);
           cb?.();
           return undefined as any;
         },
       },
-      action: { setBadgeText: () => {}, setBadgeBackgroundColor: () => {} },
+      action,
     };
   }
 
@@ -183,6 +198,8 @@ export function installFakeExtensionApi(shape: BrowserShape): FakeEnv {
     shape,
     store,
     sent,
+    openedTabs,
+    badge,
     listeners,
     useListenerAsBackground(index = 0) {
       const l = listeners[index];

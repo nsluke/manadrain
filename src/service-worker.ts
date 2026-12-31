@@ -1,12 +1,22 @@
 import { addCard, removeCard, updateQuantity, adjustQuantity, toggleFoil, clearCards, loadCards, setOverlayExpanded, updateCardPrices } from "./shared/storage";
 import { fetchCardPrices } from "./shared/manapool-api";
 import type { CardEntry } from "./shared/types";
-import { api, runtime, sendMessage, sendMessageToTab, queryTabs } from "./shared/browser-api";
+import { isTcgplayerUrl } from "./shared/tcgplayer";
+import { isManapoolMassEntryUrl } from "./shared/manapool-entry";
+import { api, runtime, sendMessage, sendMessageToTab, queryTabs, createTab } from "./shared/browser-api";
 
 const action = api.action;
 
 /** Retry a price lookup that came back empty after this long. */
 const PRICE_RETRY_MS = 10 * 60 * 1000;
+/** Re-check a price that has been sitting in the list for this long. */
+const PRICE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+/**
+ * Cards priced per round trip. Each batch is written and broadcast as soon as
+ * it lands, so a long list fills in progressively and a worker that is torn
+ * down part-way through keeps what it already fetched.
+ */
+const PRICE_BATCH_SIZE = 20;
 
 // Handle messages from content scripts and popup
 runtime.onMessage.addListener((message: any, _sender: any, sendResponse: (response?: any) => void) => {
@@ -17,7 +27,7 @@ runtime.onMessage.addListener((message: any, _sender: any, sendResponse: (respon
         updateBadge(cards);
         sendResponse({ cards });
         // Fetch price for the new card in the background
-        refreshPrices(cards);
+        refreshPrices();
       });
       return true;
 
@@ -49,7 +59,7 @@ runtime.onMessage.addListener((message: any, _sender: any, sendResponse: (respon
       toggleFoil(message.id).then((cards) => {
         broadcastCardsUpdate(cards);
         sendResponse({ cards });
-        refreshPrices(cards);
+        refreshPrices();
       });
       return true;
 
@@ -64,6 +74,14 @@ runtime.onMessage.addListener((message: any, _sender: any, sendResponse: (respon
     case "GET_CARDS":
       loadCards().then((data) => {
         sendResponse({ cards: data.cards, overlayExpanded: data.overlayExpanded });
+        // Every page load and popup open asks for the list, which makes this
+        // the place to put right anything that drifted while nothing was
+        // running: the toolbar count, and prices that never arrived.
+        updateBadge(data.cards);
+        // A lookup that never finished (worker torn down mid-fetch, laptop
+        // offline when the card was added) used to stay on "loading price…"
+        // until some unrelated add happened to trigger a refresh.
+        if (data.cards.some(needsPricing)) refreshPrices();
       });
       return true;
 
@@ -73,15 +91,20 @@ runtime.onMessage.addListener((message: any, _sender: any, sendResponse: (respon
       });
       return true;
 
-    case "UPDATE_BADGE":
-      setBadge(Number(message.count) || 0);
-      sendResponse({});
+    case "REFRESH_PRICES":
+      refreshPrices().then(() => sendResponse({}));
       return true;
 
-    case "REFRESH_PRICES":
-      loadCards().then((data) => {
-        refreshPrices(data.cards).then(() => sendResponse({}));
-      });
+    case "OPEN_TAB":
+      // Content scripts ask the background to open the tab: a `window.open`
+      // from a page script context is at the mercy of the popup blocker.
+      // Only ever the store links this extension builds — never a URL a page
+      // could choose.
+      if (isTcgplayerUrl(message.url) || isManapoolMassEntryUrl(message.url)) {
+        createTab(message.url).then((opened) => sendResponse({ opened }));
+      } else {
+        sendResponse({ opened: false });
+      }
       return true;
   }
   return undefined;
@@ -90,17 +113,14 @@ runtime.onMessage.addListener((message: any, _sender: any, sendResponse: (respon
 function needsPricing(card: CardEntry): boolean {
   if (card.priceStale) return true;
   if (card.manaPoolPrice === undefined) return true;
+  const age = Date.now() - (card.pricedAt ?? 0);
   // A lookup that came back empty should be retried later rather than left
   // showing "price unavailable" forever.
-  if (card.manaPoolPrice === null) {
-    return Date.now() - (card.pricedAt ?? 0) > PRICE_RETRY_MS;
-  }
+  if (card.manaPoolPrice === null) return age > PRICE_RETRY_MS;
   // Foil-only is inferred from live listings, so re-check it periodically —
   // otherwise a card flagged during a stock gap would stay locked to foil.
-  if (card.foilOnly) {
-    return Date.now() - (card.pricedAt ?? 0) > PRICE_RETRY_MS;
-  }
-  return false;
+  if (card.foilOnly) return age > PRICE_RETRY_MS;
+  return age > PRICE_MAX_AGE_MS;
 }
 
 // Coalesce bursts of price refreshes so we don't spam the API. Callers that
@@ -109,7 +129,7 @@ let priceRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingResolvers: Array<() => void> = [];
 let refreshInFlight: Promise<void> | null = null;
 
-function refreshPrices(cards: CardEntry[]): Promise<void> {
+function refreshPrices(): Promise<void> {
   return new Promise<void>((resolve) => {
     pendingResolvers.push(resolve);
     if (priceRefreshTimer) clearTimeout(priceRefreshTimer);
@@ -117,8 +137,6 @@ function refreshPrices(cards: CardEntry[]): Promise<void> {
       priceRefreshTimer = null;
       const resolvers = pendingResolvers;
       pendingResolvers = [];
-      // Always re-read from storage: `cards` was captured when the caller ran
-      // and may be stale by the time the debounce fires.
       const run = (refreshInFlight ?? Promise.resolve())
         .catch(() => undefined)
         .then(() => doRefresh());
@@ -131,27 +149,42 @@ function refreshPrices(cards: CardEntry[]): Promise<void> {
 }
 
 async function doRefresh(): Promise<void> {
-  const data = await loadCards();
-  const pending = data.cards.filter(needsPricing);
-  if (pending.length === 0) return;
+  // One attempt per card-and-finish per run. Keying on the finish lets a card
+  // that the lookup just switched to foil-only be re-priced straight away,
+  // while still guaranteeing the loop ends.
+  const attempted = new Set<string>();
+  const attemptKey = (c: CardEntry) => `${c.id}\u0000${c.foil ? "foil" : "nonfoil"}`;
 
-  const lookups = pending.map((c) => ({
-    id: c.id,
-    name: c.name,
-    set: c.set,
-    collectorNumber: c.collectorNumber,
-    foil: c.foil,
-  }));
-  const priceMap = await fetchCardPrices(lookups);
-  if (priceMap.size === 0) return;
+  for (;;) {
+    // Always re-read from storage: the list may have changed while the
+    // previous batch was on the wire.
+    const data = await loadCards();
+    const batch = data.cards
+      .filter((c) => needsPricing(c) && !attempted.has(attemptKey(c)))
+      .slice(0, PRICE_BATCH_SIZE);
+    if (batch.length === 0) return;
+    for (const c of batch) attempted.add(attemptKey(c));
 
-  const updates: { id: string; price: number | null; available: boolean; foilOnly?: boolean }[] = [];
-  for (const [id, info] of priceMap) {
-    updates.push({ id, price: info.price, available: info.available, foilOnly: info.foilOnly });
+    const priceMap = await fetchCardPrices(
+      batch.map((c) => ({
+        id: c.id,
+        name: c.name,
+        set: c.set,
+        collectorNumber: c.collectorNumber,
+        foil: c.foil,
+      })),
+    );
+    if (priceMap.size === 0) return;
+
+    const updates = [...priceMap].map(([id, info]) => ({
+      id,
+      price: info.price,
+      available: info.available,
+      foilOnly: info.foilOnly,
+      imageUrl: info.imageUrl,
+    }));
+    broadcastCardsUpdate(await updateCardPrices(updates));
   }
-
-  const updatedCards = await updateCardPrices(updates);
-  broadcastCardsUpdate(updatedCards);
 }
 
 /**
@@ -175,7 +208,13 @@ function broadcastCardsUpdate(cards: CardEntry[]) {
 
 function setBadge(total: number) {
   action.setBadgeText({ text: total > 0 ? String(total) : "" });
-  action.setBadgeBackgroundColor({ color: "#6d28d9" });
+  // Matches the count bubble on the in-page button.
+  action.setBadgeBackgroundColor({ color: "#c0392b" });
+  try {
+    action.setBadgeTextColor?.({ color: "#ffffff" });
+  } catch {
+    // Older browsers pick their own text colour.
+  }
 }
 
 function updateBadge(cards: CardEntry[]) {
@@ -192,13 +231,13 @@ loadCards().then((data) => updateBadge(data.cards));
 runtime.onInstalled.addListener(() => {
   loadCards().then((data) => {
     updateBadge(data.cards);
-    refreshPrices(data.cards);
+    refreshPrices();
   });
 });
 
 runtime.onStartup.addListener(() => {
   loadCards().then((data) => {
     updateBadge(data.cards);
-    refreshPrices(data.cards);
+    refreshPrices();
   });
 });

@@ -11,9 +11,13 @@ function makeFakeStorage() {
   return {
     store: () => data,
     local: {
-      async get(key: string) {
+      async get(keys: string | string[]) {
         await delay();
-        return key in data ? { [key]: structuredClone(data[key]) } : {};
+        const out: Record<string, unknown> = {};
+        for (const key of Array.isArray(keys) ? keys : [keys]) {
+          if (key in data) out[key] = structuredClone(data[key]);
+        }
+        return out;
       },
       async set(items: Record<string, unknown>) {
         await delay();
@@ -33,8 +37,10 @@ vi.stubGlobal("chrome", {
   storage: { local: fake.local },
 });
 
-const { addCard, adjustQuantity, loadCards, clearCards, setOverlayExpanded, updateQuantity } =
-  await import("./storage");
+const {
+  addCard, adjustQuantity, loadCards, clearCards, setOverlayExpanded, updateQuantity, updateCardPrices,
+  saveMassEntryHandoff, takeMassEntryHandoff, MASS_ENTRY_HANDOFF_MS,
+} = await import("./storage");
 
 const base = { name: "Sol Ring", set: "c21", collectorNumber: "263", addedFrom: "scryfall.com" };
 
@@ -148,5 +154,83 @@ describe("loadCards normalization", () => {
     const { cards, overlayExpanded } = await loadCards();
     expect(cards).toEqual([]);
     expect(overlayExpanded).toBe(false);
+  });
+
+  it("keeps a card image URL only when it is on Scryfall's CDN", async () => {
+    // The stored value is used as an <img src> on other people's pages.
+    await fake.local.set({
+      manaPoolShoppingList: {
+        cards: [
+          { name: "Good", id: "good", imageUrl: "https://cards.scryfall.io/normal/front/a/b/x.jpg" },
+          { name: "Bad", id: "bad", imageUrl: "https://evil.example/x.jpg" },
+          { name: "Worse", id: "worse", imageUrl: { toString: "javascript:alert(1)" } },
+        ],
+        overlayExpanded: false,
+      },
+    });
+    const { cards } = await loadCards();
+    expect(cards.map((c) => c.imageUrl)).toEqual(["https://cards.scryfall.io/normal/front/a/b/x.jpg", undefined, undefined]);
+  });
+});
+
+describe("updateCardPrices", () => {
+  it("stores the price, stock state and image, and clears the stale flag", async () => {
+    const [card] = await addCard(base);
+    const [updated] = await updateCardPrices([
+      { id: card.id, price: 1.5, available: true, foilOnly: false, imageUrl: "https://cards.scryfall.io/normal/front/a/b/x.jpg" },
+    ]);
+    expect(updated.manaPoolPrice).toBe(1.5);
+    expect(updated.manaPoolAvailable).toBe(true);
+    expect(updated.imageUrl).toBe("https://cards.scryfall.io/normal/front/a/b/x.jpg");
+    expect(updated.priceStale).toBeUndefined();
+    expect(typeof updated.pricedAt).toBe("number");
+  });
+
+  it("keeps an image already on file when a later lookup returns none", async () => {
+    const [card] = await addCard(base);
+    await updateCardPrices([{ id: card.id, price: 1, available: true, imageUrl: "https://cards.scryfall.io/normal/front/a/b/x.jpg" }]);
+    const [updated] = await updateCardPrices([{ id: card.id, price: null, available: false }]);
+    expect(updated.imageUrl).toBe("https://cards.scryfall.io/normal/front/a/b/x.jpg");
+  });
+
+  it("switches a foil-only card to foil and asks for its price again", async () => {
+    const [card] = await addCard(base);
+    const [updated] = await updateCardPrices([{ id: card.id, price: 2, available: false, foilOnly: true }]);
+    expect(updated.foil).toBe(true);
+    // The price just stored was for the non-foil it is no longer.
+    expect(updated.priceStale).toBe(true);
+  });
+});
+
+describe("mass-entry hand-off", () => {
+  it("hands the text over exactly once", async () => {
+    await saveMassEntryHandoff("1 Sol Ring\n2 Lightning Bolt");
+    expect(await takeMassEntryHandoff()).toBe("1 Sol Ring\n2 Lightning Bolt");
+    // Taken means gone: a reload of Mass Entry must not paste it again.
+    expect(await takeMassEntryHandoff()).toBeNull();
+    expect(fake.store().massEntryText).toBeUndefined();
+  });
+
+  it("discards a hand-off that was never collected in time", async () => {
+    // e.g. the tab failed to open; a visit to Mass Entry an hour later must
+    // not have an old list typed into it.
+    await fake.local.set({ massEntryText: "1 Stale Card", massEntryAt: Date.now() - MASS_ENTRY_HANDOFF_MS - 1000 });
+    expect(await takeMassEntryHandoff()).toBeNull();
+    expect(fake.store().massEntryText).toBeUndefined();
+  });
+
+  it("ignores malformed stored values", async () => {
+    await fake.local.set({ massEntryText: { not: "text" }, massEntryAt: "yesterday" });
+    expect(await takeMassEntryHandoff()).toBeNull();
+    await fake.local.set({ massEntryText: "1 Sol Ring" });
+    // No timestamp means no way to know it is fresh.
+    expect(await takeMassEntryHandoff()).toBeNull();
+  });
+
+  it("leaves the shopping list alone", async () => {
+    await addCard(base);
+    await saveMassEntryHandoff("1 Sol Ring");
+    await takeMassEntryHandoff();
+    expect((await loadCards()).cards).toHaveLength(1);
   });
 });

@@ -15,28 +15,30 @@
 
     <div class="card-list" id="card-list">
       <div class="empty-state" id="empty-state">
-        <div class="empty-icon">&#x1F0CF;</div>
+        <div class="empty-icon" aria-hidden="true">&#x1F0CF;</div>
         <p>No cards yet.</p>
-        <p class="hint">Browse Scryfall, EDHREC, or BotBox and click + to add cards.</p>
+        <p class="hint">Browse Scryfall, EDHREC, BotBox or Mana Pool, hover a card and click + to add it.</p>
       </div>
     </div>
 
     <div class="actions">
-      <button class="btn btn-primary" id="btn-tcgplayer">Buy on TCGPlayer</button>
-      <button class="btn btn-secondary btn-coming-soon" id="btn-copy" disabled>Copy for Mana Pool (coming soon)</button>
-      <button class="btn btn-secondary btn-coming-soon" id="btn-open" disabled>Open Mana Pool (coming soon)</button>
+      <button class="btn btn-primary" id="btn-tcgplayer" type="button">Buy on TCGPlayer</button>
+      <div class="btn-row">
+        <button class="btn btn-secondary" id="btn-copy" type="button">Copy for Mana Pool</button>
+        <button class="btn btn-secondary" id="btn-open" type="button">Open Mana Pool</button>
+      </div>
       <div class="btn-row-small">
-        <button class="btn btn-text" id="btn-copy-text">Copy as Text</button>
+        <button class="btn btn-text" id="btn-copy-text" type="button">Copy as Text</button>
         <div class="export-dropdown">
-          <button class="btn btn-text" id="btn-export" aria-haspopup="true" aria-expanded="false">Export &#x25BE;</button>
+          <button class="btn btn-text" id="btn-export" type="button" aria-haspopup="true" aria-expanded="false">Export <span class="caret" aria-hidden="true"></span></button>
           <div class="export-menu" id="export-menu" role="menu"></div>
         </div>
-        <button class="btn btn-danger-text" id="btn-clear">Clear All</button>
+        <button class="btn btn-danger-text" id="btn-clear" type="button">Clear All</button>
       </div>
     </div>
   </div>
 
-  <div class="toast" id="toast"></div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   <script src="popup.js"></script>
 </body>

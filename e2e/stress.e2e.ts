@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { launchExtension, type ExtensionFixture, scryfallDetailPage, scryfallSearchPage, PIXEL } from "./harness";
+import { launchExtension, type ExtensionFixture, scryfallCardPage, scryfallSearchPage, PIXEL } from "./harness";
 
 let ext: ExtensionFixture;
 
@@ -41,7 +41,7 @@ describe("concurrent writes from multiple tabs", () => {
     // racy by design, not a storage defect. The write-serialization guarantee
     // is covered by the message-burst tests below.
     await reset();
-    const a = await ext.openSite("https://scryfall.com/card/c21/263/sol-ring", scryfallDetailPage());
+    const a = await ext.openSite("https://scryfall.com/card/c21/263/sol-ring", scryfallCardPage());
     const b = await ext.context.newPage();
     await b.goto("https://scryfall.com/card/lea/161/black-lotus", { waitUntil: "domcontentloaded" });
     await b.waitForSelector(ADD_BTN, { state: "attached", timeout: 15_000 });
@@ -119,7 +119,7 @@ describe("concurrent writes from multiple tabs", () => {
 describe("rapid interaction on the page button", () => {
   it("ends in a state matching storage after fast toggling", async () => {
     await reset();
-    const page = await ext.openSite("https://scryfall.com/card/c21/263/sol-ring", scryfallDetailPage());
+    const page = await ext.openSite("https://scryfall.com/card/c21/263/sol-ring", scryfallCardPage());
     const btn = page.locator(ADD_BTN).first();
 
     // Six clicks: add, remove, add, remove, add, remove -> expect empty.
@@ -232,7 +232,7 @@ describe("corrupt storage", () => {
   });
 
   it("still accepts a new card after recovering", async () => {
-    const page = await ext.openSite("https://scryfall.com/card/c21/263/sol-ring", scryfallDetailPage());
+    const page = await ext.openSite("https://scryfall.com/card/c21/263/sol-ring", scryfallCardPage());
     await page.locator(ADD_BTN).first().click();
     await expect.poll(async () => (await ext.readStorage())?.cards?.length, { timeout: 10_000 }).toBe(1);
     await page.close();

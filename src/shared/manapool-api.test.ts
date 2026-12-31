@@ -185,3 +185,41 @@ describe("Scryfall lookup", () => {
     expect(results.get(a.id)!.price).toBeNull();
   });
 });
+
+describe("card images", () => {
+  it("returns the direct CDN URL of the card's front face", async () => {
+    const card = uniqueCard({});
+    mockApis({
+      scryfall: { "cards/named": { ...scryfallCard({ usd: "1.00" }), image_uris: { normal: "https://cards.scryfall.io/normal/front/a/b/x.jpg?1" } } },
+      manapool: [],
+    });
+    expect((await fetchCardPrices([card])).get(card.id)!.imageUrl).toBe("https://cards.scryfall.io/normal/front/a/b/x.jpg?1");
+  });
+
+  it("uses the first face of a double-faced card", async () => {
+    const card = uniqueCard({});
+    mockApis({
+      scryfall: {
+        "cards/named": {
+          ...scryfallCard({ usd: "1.00" }),
+          card_faces: [
+            { image_uris: { normal: "https://cards.scryfall.io/normal/front/a/b/front.jpg" } },
+            { image_uris: { normal: "https://cards.scryfall.io/normal/back/a/b/back.jpg" } },
+          ],
+        },
+      },
+      manapool: [],
+    });
+    expect((await fetchCardPrices([card])).get(card.id)!.imageUrl).toBe("https://cards.scryfall.io/normal/front/a/b/front.jpg");
+  });
+
+  it("refuses an image URL that is not on Scryfall's CDN", async () => {
+    // The value ends up in an <img src> on other people's pages.
+    const card = uniqueCard({});
+    mockApis({
+      scryfall: { "cards/named": { ...scryfallCard({ usd: "1.00" }), image_uris: { normal: "https://evil.example/x.jpg" } } },
+      manapool: [],
+    });
+    expect((await fetchCardPrices([card])).get(card.id)!.imageUrl).toBeUndefined();
+  });
+});
