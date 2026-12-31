@@ -23,6 +23,17 @@ export interface StorageData {
   overlayExpanded: boolean;
 }
 
+/** A link to a store's mass-entry page. */
+export interface MassEntryLink {
+  url: string;
+  /**
+   * True when the list travels in the URL and the page opens already filled
+   * in. False when it could not (no cards, or too many for a URL), in which
+   * case the caller must get the list there another way.
+   */
+  prefilled: boolean;
+}
+
 export type MessageType =
   | { type: "ADD_CARD"; card: Omit<CardEntry, "id" | "quantity" | "addedAt"> }
   | { type: "REMOVE_CARD"; id: string }

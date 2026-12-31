@@ -2,7 +2,8 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import type { Page } from "playwright";
 import {
   launchExtension, type ExtensionFixture,
-  scryfallCardPage, scryfallSearchPage, edhrecPage, edhrecTextRow, manapoolBrowsePage, manapoolCardPage, botboxPage,
+  scryfallCardPage, scryfallSearchPage, edhrecPage, edhrecTextRow, manapoolBrowsePage, manapoolCardPage,
+  manapoolMassEntryPage, botboxPage,
 } from "./harness";
 
 let ext: ExtensionFixture;
@@ -336,6 +337,131 @@ describe("the in-page panel", () => {
     expect(popups).toEqual([]);
     expect(await opened()).toHaveLength(1);
     await page.close();
+  });
+});
+
+describe("the Mana Pool buttons", () => {
+  /** What Mana Pool's page does with the `deck` parameter. */
+  function decodeDeck(url: string): string {
+    const param = new URL(url).searchParams.get("deck")!;
+    return Buffer.from(param.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
+  }
+
+  async function seed(cards: object[]) {
+    await ext.worker.evaluate(async (list) => {
+      await chrome.storage.local.clear();
+      await chrome.storage.local.set({
+        manaPoolShoppingList: {
+          cards: list.map((c: any, i: number) => ({
+            id: `card-${i}`, quantity: 1, addedFrom: "seed", addedAt: 1000 - i,
+            manaPoolPrice: 1, manaPoolAvailable: true, pricedAt: Date.now(), ...c,
+          })),
+          overlayExpanded: true,
+        },
+      });
+    }, cards);
+  }
+
+  const LIST = [
+    { name: "Sol Ring", set: "c21", collectorNumber: "263", quantity: 3 },
+    { name: "Atraxa, Praetors' Voice" },
+    { name: "Lightning Bolt", set: "m10", collectorNumber: "146", foil: true },
+  ];
+  const LIST_TEXT = "3 Sol Ring [C21] 263\n1 Atraxa, Praetors' Voice\n1 Lightning Bolt [M10] 146 *F*";
+
+  async function openPanel() {
+    const page = await ext.openSite(SOL_RING_URL, scryfallCardPage());
+    await expect.poll(() => inPanel(page, (r) => r.querySelectorAll(".card-item").length), { timeout: 10_000 })
+      .toBeGreaterThan(0);
+    return page;
+  }
+
+  /** Centre of a panel button, for a real pointer click. */
+  function centreOf(page: Page, id: string) {
+    return page.evaluate((buttonId) => {
+      const box = document.getElementById("mana-pool-shopping-overlay")!.shadowRoot!
+        .getElementById(buttonId)!.getBoundingClientRect();
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    }, id);
+  }
+
+  it("copy puts the list on the clipboard in Mana Pool's syntax", async () => {
+    await seed(LIST);
+    await ext.context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: "https://scryfall.com" });
+    const page = await openPanel();
+    await page.bringToFront();
+    // A real click: the clipboard needs a user gesture.
+    const at = await centreOf(page, "btn-copy");
+    await page.mouse.click(at.x, at.y);
+
+    await expect.poll(() => inPanel(page, (r) => r.getElementById("toast")!.textContent), { timeout: 10_000 })
+      .toBe("Copied for Mana Pool");
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(LIST_TEXT);
+    await page.close();
+  });
+
+  it("open sends the list to Mass Entry in the link, from the panel", async () => {
+    await seed(LIST);
+    const page = await openPanel();
+    const opened = await ext.captureOpenedTabs();
+    await inPanel(page, (r) => (r.getElementById("btn-open") as HTMLElement).click());
+
+    await expect.poll(opened, { timeout: 10_000 }).toHaveLength(1);
+    const url = (await opened())[0];
+    expect(url.startsWith("https://manapool.com/add-deck?deck=")).toBe(true);
+    expect(decodeDeck(url)).toBe(LIST_TEXT);
+    await page.close();
+  });
+
+  it("open sends the list to Mass Entry in the link, from the popup", async () => {
+    await seed(LIST);
+    const popup = await ext.context.newPage();
+    await popup.goto(`chrome-extension://${ext.extensionId}/popup/popup.html`);
+    await expect.poll(() => popup.locator(".card-item").count(), { timeout: 10_000 }).toBe(3);
+    expect(await popup.locator("#btn-copy").isEnabled()).toBe(true);
+    expect(await popup.locator("#btn-open").isEnabled()).toBe(true);
+
+    const opened = await ext.captureOpenedTabs(popup);
+    await popup.locator("#btn-open").click();
+    await expect.poll(opened, { timeout: 10_000 }).toHaveLength(1);
+    expect(decodeDeck((await opened())[0])).toBe(LIST_TEXT);
+    await popup.close();
+  });
+
+  it("a list too long for a link is handed over and typed into Mass Entry", async () => {
+    const many = Array.from({ length: 700 }, (_, i) => ({
+      name: `A Reasonably Long Card Name ${i}`, set: "cmm", collectorNumber: String(i),
+    }));
+    await seed(many);
+    const page = await openPanel();
+    const opened = await ext.captureOpenedTabs();
+    await inPanel(page, (r) => (r.getElementById("btn-open") as HTMLElement).click());
+
+    // The link carries nothing...
+    await expect.poll(opened, { timeout: 10_000 }).toEqual(["https://manapool.com/add-deck"]);
+    await page.close();
+
+    // ...and the Mana Pool page it leads to receives the list from storage.
+    const massEntry = await ext.openSite("https://manapool.com/add-deck", manapoolMassEntryPage());
+    await massEntry.evaluate(() => {
+      (window as any).__inputs = 0;
+      document.querySelector("textarea")!.addEventListener("input", () => (window as any).__inputs++);
+    });
+    await expect.poll(
+      () => massEntry.evaluate(() => document.querySelector("textarea")!.value.split("\n").length),
+      { timeout: 10_000 },
+    ).toBe(700);
+    expect(await massEntry.evaluate(() => document.querySelector("textarea")!.value.split("\n")[0]))
+      .toBe("1 A Reasonably Long Card Name 0 [CMM] 0");
+    // The page's own bindings only notice the list through an input event.
+    expect(await massEntry.evaluate(() => (window as any).__inputs)).toBe(1);
+
+    // Used up: reloading Mass Entry must not type it in again.
+    await massEntry.reload({ waitUntil: "domcontentloaded" });
+    await massEntry.waitForSelector(OVERLAY, { state: "attached" });
+    await massEntry.waitForTimeout(1200);
+    expect(await massEntry.evaluate(() => document.querySelector("textarea")!.value)).toBe("");
+    await massEntry.close();
   });
 });
 

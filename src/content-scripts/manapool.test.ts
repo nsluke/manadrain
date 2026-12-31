@@ -4,7 +4,7 @@ import { installFakeExtensionApi, type FakeEnv } from "../test-support/fake-exte
 import { resetDom, settle, drainScans } from "../test-support/dom";
 import { BTN, buttons, entry, identities, loadContentScript, setUrl } from "../test-support/content-script";
 import {
-  bodyOf, manapoolBrowsePage, manapoolCardPage, manapoolTile, MP_SOL_RING, MP_SOL_RING_SLD,
+  bodyOf, manapoolBrowsePage, manapoolCardPage, manapoolMassEntryPage, manapoolTile, MP_SOL_RING, MP_SOL_RING_SLD,
 } from "../test-support/site-fixtures";
 import type { CardEntry } from "../shared/types";
 
@@ -171,27 +171,72 @@ describe("mana pool in-app navigation", () => {
   });
 });
 
-describe("mana pool mass-entry auto-paste", () => {
-  it("pastes stored text into the textarea and clears it", async () => {
+describe("mana pool mass entry hand-off", () => {
+  // The fallback for a list too long to travel in the link: the opener leaves
+  // the text in storage and this script types it in.
+  beforeEach(() => {
     setUrl("https://manapool.com/add-deck");
-    document.body.innerHTML = `<textarea></textarea>`;
-    env.store.massEntryText = "1 Sol Ring";
-    env.store.massEntryAt = Date.now();
-
-    await load();
-    await vi.waitFor(() => {
-      expect((document.querySelector("textarea") as HTMLTextAreaElement).value).toBe("1 Sol Ring");
-    });
-    await vi.waitFor(() => expect(env.store.massEntryText).toBeUndefined());
+    document.body.innerHTML = bodyOf(manapoolMassEntryPage());
   });
 
-  it("ignores text older than the freshness window", async () => {
-    setUrl("https://manapool.com/add-deck");
-    document.body.innerHTML = `<textarea></textarea>`;
-    env.store.massEntryText = "1 Stale Card";
-    env.store.massEntryAt = Date.now() - 60_000;
+  const box = () => document.querySelector("textarea") as HTMLTextAreaElement;
+
+  it("types a handed-over list into the box and tells the page", async () => {
+    env.store.massEntryText = "1 Sol Ring\n2 Lightning Bolt";
+    env.store.massEntryAt = Date.now();
+    const onInput = vi.fn();
+    box().addEventListener("input", onInput);
 
     await load();
-    expect((document.querySelector("textarea") as HTMLTextAreaElement).value).toBe("");
+    expect(box().value).toBe("1 Sol Ring\n2 Lightning Bolt");
+    // Without the event the page's own state never learns of the list.
+    expect(onInput).toHaveBeenCalledTimes(1);
+    expect(env.store.massEntryText).toBeUndefined();
+    expect(env.store.massEntryAt).toBeUndefined();
+  });
+
+  it("waits for the page to hydrate first", async () => {
+    // A value set before the page's framework starts is discarded when it does.
+    env.store.massEntryText = "1 Sol Ring";
+    env.store.massEntryAt = Date.now();
+    await loadContentScript(env, () => import("./manapool"), [], 60);
+    expect(box().value).toBe("");
+    await settle(500);
+    expect(box().value).toBe("1 Sol Ring");
+  });
+
+  it("ignores a hand-off that has gone stale", async () => {
+    env.store.massEntryText = "1 Stale Card";
+    env.store.massEntryAt = Date.now() - 10 * 60_000;
+    await load();
+    expect(box().value).toBe("");
+  });
+
+  it("never overwrites a list already in the box", async () => {
+    box().value = "4 Plains";
+    env.store.massEntryText = "1 Sol Ring";
+    env.store.massEntryAt = Date.now();
+    await load();
+    expect(box().value).toBe("4 Plains");
+  });
+
+  it("pastes into a box that only appears later", async () => {
+    document.body.innerHTML = "<main></main>";
+    env.store.massEntryText = "1 Sol Ring";
+    env.store.massEntryAt = Date.now();
+    await load();
+    document.querySelector("main")!.innerHTML = bodyOf(manapoolMassEntryPage());
+    await settle(250);
+    expect(box().value).toBe("1 Sol Ring");
+  });
+
+  it("does nothing on other Mana Pool pages", async () => {
+    setUrl("https://manapool.com/cards");
+    env.store.massEntryText = "1 Sol Ring";
+    env.store.massEntryAt = Date.now();
+    await load();
+    expect(box().value).toBe("");
+    // Still waiting for the page it was meant for.
+    expect(env.store.massEntryText).toBe("1 Sol Ring");
   });
 });

@@ -1,5 +1,5 @@
 import { CardEntry, StorageData, makeCardId } from "./types";
-import { storageGet, storageSet } from "./browser-api";
+import { storageGet, storageSet, storageRemove } from "./browser-api";
 
 const STORAGE_KEY = "manaPoolShoppingList";
 
@@ -233,4 +233,37 @@ export function updateCardPrices(
     await saveCards(data);
     return data.cards;
   });
+}
+
+// -- Mass-entry hand-off --
+//
+// For a list too long to travel in a link, the page that opens Mana Pool
+// leaves the text here and the content script on manapool.com/add-deck picks
+// it up. Kept apart from the shopping list so neither can clobber the other.
+
+const HANDOFF_TEXT_KEY = "massEntryText";
+const HANDOFF_AT_KEY = "massEntryAt";
+
+/**
+ * How long a hand-off stays valid. Long enough for a slow page load, short
+ * enough that a later, unrelated visit to Mass Entry is not pasted into.
+ */
+export const MASS_ENTRY_HANDOFF_MS = 60_000;
+
+export function saveMassEntryHandoff(text: string): Promise<void> {
+  return storageSet({ [HANDOFF_TEXT_KEY]: text, [HANDOFF_AT_KEY]: Date.now() });
+}
+
+/**
+ * Take the pending hand-off, if there is a fresh one. It is removed as it is
+ * read, so it is pasted at most once.
+ */
+export async function takeMassEntryHandoff(): Promise<string | null> {
+  const data = await storageGet([HANDOFF_TEXT_KEY, HANDOFF_AT_KEY]);
+  // Storage is untyped, so narrow before using the values.
+  const text = typeof data[HANDOFF_TEXT_KEY] === "string" ? (data[HANDOFF_TEXT_KEY] as string) : "";
+  const at = typeof data[HANDOFF_AT_KEY] === "number" ? (data[HANDOFF_AT_KEY] as number) : 0;
+  if (!text) return null;
+  await storageRemove([HANDOFF_TEXT_KEY, HANDOFF_AT_KEY]);
+  return Date.now() - at <= MASS_ENTRY_HANDOFF_MS ? text : null;
 }

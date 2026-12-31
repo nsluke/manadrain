@@ -11,9 +11,13 @@ function makeFakeStorage() {
   return {
     store: () => data,
     local: {
-      async get(key: string) {
+      async get(keys: string | string[]) {
         await delay();
-        return key in data ? { [key]: structuredClone(data[key]) } : {};
+        const out: Record<string, unknown> = {};
+        for (const key of Array.isArray(keys) ? keys : [keys]) {
+          if (key in data) out[key] = structuredClone(data[key]);
+        }
+        return out;
       },
       async set(items: Record<string, unknown>) {
         await delay();
@@ -33,8 +37,10 @@ vi.stubGlobal("chrome", {
   storage: { local: fake.local },
 });
 
-const { addCard, adjustQuantity, loadCards, clearCards, setOverlayExpanded, updateQuantity, updateCardPrices } =
-  await import("./storage");
+const {
+  addCard, adjustQuantity, loadCards, clearCards, setOverlayExpanded, updateQuantity, updateCardPrices,
+  saveMassEntryHandoff, takeMassEntryHandoff, MASS_ENTRY_HANDOFF_MS,
+} = await import("./storage");
 
 const base = { name: "Sol Ring", set: "c21", collectorNumber: "263", addedFrom: "scryfall.com" };
 
@@ -193,5 +199,38 @@ describe("updateCardPrices", () => {
     expect(updated.foil).toBe(true);
     // The price just stored was for the non-foil it is no longer.
     expect(updated.priceStale).toBe(true);
+  });
+});
+
+describe("mass-entry hand-off", () => {
+  it("hands the text over exactly once", async () => {
+    await saveMassEntryHandoff("1 Sol Ring\n2 Lightning Bolt");
+    expect(await takeMassEntryHandoff()).toBe("1 Sol Ring\n2 Lightning Bolt");
+    // Taken means gone: a reload of Mass Entry must not paste it again.
+    expect(await takeMassEntryHandoff()).toBeNull();
+    expect(fake.store().massEntryText).toBeUndefined();
+  });
+
+  it("discards a hand-off that was never collected in time", async () => {
+    // e.g. the tab failed to open; a visit to Mass Entry an hour later must
+    // not have an old list typed into it.
+    await fake.local.set({ massEntryText: "1 Stale Card", massEntryAt: Date.now() - MASS_ENTRY_HANDOFF_MS - 1000 });
+    expect(await takeMassEntryHandoff()).toBeNull();
+    expect(fake.store().massEntryText).toBeUndefined();
+  });
+
+  it("ignores malformed stored values", async () => {
+    await fake.local.set({ massEntryText: { not: "text" }, massEntryAt: "yesterday" });
+    expect(await takeMassEntryHandoff()).toBeNull();
+    await fake.local.set({ massEntryText: "1 Sol Ring" });
+    // No timestamp means no way to know it is fresh.
+    expect(await takeMassEntryHandoff()).toBeNull();
+  });
+
+  it("leaves the shopping list alone", async () => {
+    await addCard(base);
+    await saveMassEntryHandoff("1 Sol Ring");
+    await takeMassEntryHandoff();
+    expect((await loadCards()).cards).toHaveLength(1);
   });
 });

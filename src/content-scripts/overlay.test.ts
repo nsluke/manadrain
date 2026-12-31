@@ -274,12 +274,6 @@ describe("overlay interactions", () => {
     expect(panel.classList.contains("open")).toBe(false);
     expect(env.sent.filter((m) => m.type === "SET_OVERLAY_EXPANDED").map((m) => m.expanded)).toEqual([true, false, true, false]);
   });
-
-  it("keeps the Mana Pool placeholders disabled", async () => {
-    await boot([card()]);
-    expect($<HTMLButtonElement>("#btn-copy").disabled).toBe(true);
-    expect($<HTMLButtonElement>("#btn-open").disabled).toBe(true);
-  });
 });
 
 describe("buying on TCGPlayer from the panel", () => {
@@ -315,6 +309,128 @@ describe("buying on TCGPlayer from the panel", () => {
     env.sent.length = 0;
     $("#btn-tcgplayer").click();
     await settle(20);
+    expect(open).not.toHaveBeenCalled();
+    expect(env.sent.some((m) => m.type === "OPEN_TAB")).toBe(false);
+    expect($("#toast").textContent).toBe("Your list is empty");
+  });
+});
+
+describe("the Mana Pool buttons", () => {
+  /** What Mana Pool's page does with the `deck` parameter. */
+  function decodeDeck(url: string): string {
+    const param = new URL(url).searchParams.get("deck")!;
+    return new TextDecoder().decode(
+      Uint8Array.from(atob(param.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0)),
+    );
+  }
+
+  /** Stand in for the clipboard; returns what was written to it. */
+  function stubClipboard(works = true): string[] {
+    const written: string[] = [];
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => {
+          if (!works) throw new Error("denied");
+          written.push(text);
+        },
+      },
+    });
+    return written;
+  }
+
+  const LIST = [
+    card({ id: "a", quantity: 3 }),
+    card({ id: "b", name: "Atraxa, Praetors' Voice", set: undefined, collectorNumber: undefined }),
+    card({ id: "c", name: "Lightning Bolt", set: "m10", collectorNumber: "146", foil: true }),
+  ];
+  const LIST_TEXT = "3 Sol Ring [C21] 263\n1 Atraxa, Praetors' Voice\n1 Lightning Bolt [M10] 146 *F*";
+
+  const opensTabs = (msg: any) => (msg.type === "OPEN_TAB" ? { opened: true } : {});
+
+  it("are both enabled", async () => {
+    await boot([card()]);
+    expect($<HTMLButtonElement>("#btn-copy").disabled).toBe(false);
+    expect($<HTMLButtonElement>("#btn-open").disabled).toBe(false);
+    expect($("#btn-copy").textContent).toBe("Copy for Mana Pool");
+    expect($("#btn-open").textContent).toBe("Open Mana Pool");
+  });
+
+  it("copy puts the list on the clipboard in Mana Pool's syntax", async () => {
+    await boot(LIST);
+    const written = stubClipboard();
+    $("#btn-copy").click();
+    await vi.waitFor(() => expect($("#toast").textContent).toBe("Copied for Mana Pool"));
+    expect(written).toEqual([LIST_TEXT]);
+  });
+
+  it("copy says so when the clipboard refuses", async () => {
+    await boot(LIST);
+    stubClipboard(false);
+    $("#btn-copy").click();
+    await vi.waitFor(() => expect($("#toast").classList.contains("error")).toBe(true));
+    expect($("#toast").textContent).toContain("Could not copy");
+  });
+
+  it("open asks the background for a Mass Entry link that carries the list", async () => {
+    await boot(LIST, true, opensTabs);
+    const written = stubClipboard();
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    $("#btn-open").click();
+
+    await vi.waitFor(() => expect(env.sent.some((m) => m.type === "OPEN_TAB")).toBe(true));
+    const url: string = env.sent.find((m) => m.type === "OPEN_TAB").url;
+    expect(url.startsWith("https://manapool.com/add-deck?deck=")).toBe(true);
+    expect(decodeDeck(url)).toBe(LIST_TEXT);
+
+    await settle(20);
+    // The list is in the link: nothing to hand over, and no reason to
+    // overwrite whatever the user has on their clipboard.
+    expect(env.store.massEntryText).toBeUndefined();
+    expect(written).toEqual([]);
+    expect(open).not.toHaveBeenCalled();
+    expect($("#toast").textContent).toBe("Opening Mana Pool with your list…");
+  });
+
+  it("open hands a list too long for a link over to the Mana Pool page instead", async () => {
+    const many = Array.from({ length: 700 }, (_, i) =>
+      card({ id: `c${i}`, name: `A Reasonably Long Card Name ${i}`, set: "cmm", collectorNumber: String(i), addedAt: i }),
+    );
+    await boot(many, true, opensTabs);
+    const written = stubClipboard();
+    $("#btn-open").click();
+
+    await vi.waitFor(() => expect(env.sent.some((m) => m.type === "OPEN_TAB")).toBe(true), { timeout: 2000 });
+    expect(env.sent.find((m) => m.type === "OPEN_TAB").url).toBe("https://manapool.com/add-deck");
+
+    const handedOver = env.store.massEntryText as string;
+    expect(handedOver.split("\n")).toHaveLength(700);
+    expect(handedOver.startsWith("1 A Reasonably Long Card Name 0 [CMM] 0\n")).toBe(true);
+    expect(typeof env.store.massEntryAt).toBe("number");
+    // And on the clipboard, in case the page does not pick it up.
+    expect(written).toEqual([handedOver]);
+  });
+
+  it("open falls back to opening the link itself when the background is silent", async () => {
+    await boot(LIST);
+    stubClipboard();
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    $("#btn-open").click();
+    await vi.waitFor(() => expect(open).toHaveBeenCalled());
+    expect(decodeDeck(String(open.mock.calls[0][0]))).toBe(LIST_TEXT);
+  });
+
+  it("do nothing but say so when the list is empty", async () => {
+    await boot([]);
+    const written = stubClipboard();
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    env.sent.length = 0;
+
+    $("#btn-copy").click();
+    $("#btn-open").click();
+    await settle(20);
+
+    expect(written).toEqual([]);
     expect(open).not.toHaveBeenCalled();
     expect(env.sent.some((m) => m.type === "OPEN_TAB")).toBe(false);
     expect($("#toast").textContent).toBe("Your list is empty");

@@ -1,3 +1,5 @@
+import type { MassEntryLink } from "./types";
+
 /**
  * TCGplayer affiliate links.
  *
@@ -40,16 +42,6 @@ export function tcgplayerAffiliateUrl(destination: string): string {
 export function tcgplayerSearchUrl(name: string): string {
   const params = new URLSearchParams({ productLineName: "magic", q: name, view: "grid" });
   return tcgplayerAffiliateUrl(`https://www.tcgplayer.com/search/magic/product?${params.toString()}`);
-}
-
-export interface MassEntryLink {
-  url: string;
-  /**
-   * True when the list travels in the URL and Mass Entry opens already filled
-   * in. False when it was too long, in which case the caller must tell the
-   * user to paste the list from the clipboard.
-   */
-  prefilled: boolean;
 }
 
 /**

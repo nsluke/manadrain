@@ -190,6 +190,17 @@ export function manapoolCardPage(c: ManaPoolCard = MP_SOL_RING, otherPrintings: 
   );
 }
 
+/** Mass entry (/add-deck): one textarea the page binds its list to. */
+export function manapoolMassEntryPage(): string {
+  return page(
+    "Buy an MTG Deck with Mass Entry | Mana Pool",
+    `<main><h1>Mass entry</h1>
+       <textarea id="decklist" name="decklist" placeholder="Paste your decklist here..." rows="2"></textarea>
+       <button disabled>Optimize Price</button>
+     </main>`,
+  );
+}
+
 // ------------------------------------------------------------------ BotBox
 
 export interface BotboxCard {

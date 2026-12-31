@@ -144,6 +144,16 @@ describe.each(BROWSER_SHAPES)("service worker message routing on %s", (shape) =>
     expect(env.openedTabs).toHaveLength(1);
   });
 
+  it("OPEN_TAB also opens Mana Pool mass entry, and no other Mana Pool page", async () => {
+    const send = await bootWorker();
+    const link = "https://manapool.com/add-deck?deck=MSBTb2wgUmluZw";
+    expect(((await send({ type: "OPEN_TAB", url: link })) as any).opened).toBe(true);
+    expect(((await send({ type: "OPEN_TAB", url: "https://manapool.com/add-deck" })) as any).opened).toBe(true);
+    expect(((await send({ type: "OPEN_TAB", url: "https://manapool.com/account" })) as any).opened).toBe(false);
+    expect(((await send({ type: "OPEN_TAB", url: `${link}&redirect=https://evil.example` })) as any).opened).toBe(false);
+    expect(env.openedTabs).toEqual([link, "https://manapool.com/add-deck"]);
+  });
+
   it("sets the toolbar badge to the total quantity, in the panel's colours", async () => {
     const send = await bootWorker();
     await send({ type: "ADD_CARD", card: CARD });

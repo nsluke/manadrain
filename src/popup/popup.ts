@@ -1,5 +1,7 @@
 import { CardEntry, formatMassEntry, formatTcgPlayerEntry, describePrinting } from "../shared/types";
 import { tcgplayerMassEntryLink, tcgplayerSearchUrl } from "../shared/tcgplayer";
+import { manapoolMassEntryLink } from "../shared/manapool-entry";
+import { saveMassEntryHandoff } from "../shared/storage";
 import { EXPORT_FORMATS } from "../shared/exportFormats";
 import { runtime, sendMessage, createTab } from "../shared/browser-api";
 
@@ -212,6 +214,31 @@ required("btn-tcgplayer").addEventListener("click", async () => {
     if (copied) showToast("List copied. Paste it into TCGPlayer Mass Entry.", "success", 2500);
     else showToast("Could not copy the list. Use Copy as Text.", "error", 2500);
     await new Promise((r) => setTimeout(r, 1400));
+  }
+  createTab(link.url);
+});
+
+required("btn-copy").addEventListener("click", async () => {
+  if (cards.length === 0) {
+    showToast("Your list is empty", "info");
+    return;
+  }
+  if (await copyText(formatMassEntry(cards))) showToast("Copied for Mana Pool");
+  else showToast("Copy failed", "error");
+});
+
+required("btn-open").addEventListener("click", async () => {
+  if (cards.length === 0) {
+    showToast("Your list is empty", "info");
+    return;
+  }
+  const link = manapoolMassEntryLink(cards);
+  if (!link.prefilled) {
+    // Too long for a link. Leave the list for the Mana Pool page to pick up,
+    // and put it on the clipboard as well in case that does not happen.
+    const text = formatMassEntry(cards);
+    await saveMassEntryHandoff(text);
+    await settleWithin(copyText(text), 500);
   }
   createTab(link.url);
 });

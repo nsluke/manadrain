@@ -1,6 +1,6 @@
 # ManaDrain
 
-A Chrome and Firefox extension that lets Magic: The Gathering players collect cards from popular MTG websites into one shopping list, priced live, and send it to TCGplayer in a click.
+A Chrome and Firefox extension that lets Magic: The Gathering players collect cards from popular MTG websites into one shopping list, priced live, and send it to TCGplayer or [Mana Pool](https://manapool.com) in a click.
 
 ## Supported Sites
 
@@ -14,6 +14,7 @@ A Chrome and Firefox extension that lets Magic: The Gathering players collect ca
 - **Toggle buttons** on cards across all supported sites — hover a card to show its button, click to add, click again to remove. Cards already in your list keep a ✓.
 - **Floating panel** on every supported site with your list, quantity controls, and a running price total
 - **Buy on TCGPlayer** — opens TCGplayer Mass Entry with your list already filled in (and copies it to the clipboard as a fallback for very long lists)
+- **Open Mana Pool** — opens Mana Pool's Mass Entry with your list already loaded, printings and foils included; **Copy for Mana Pool** puts the same list on the clipboard
 - **Live pricing** from the Mana Pool API with Scryfall fallback, including foil and etched variants
 - **Foil support** — toggle foil per card, auto-detected for foil-only printings
 - **Sorting** — by recently added, alphabetical, or price
@@ -77,11 +78,10 @@ BotBox integration relies on `MAIN`-world content scripts).
 5. Toggle foil, adjust quantities, sort your list
 6. Click **Buy on TCGPlayer** to open TCGplayer's Mass Entry page with your list
    already entered
-7. Or use **Export** in the popup for CSV, Forge, MTGO, XMage, Arena, or a
+7. Or click **Open Mana Pool** to open Mana Pool's Mass Entry with the same list,
+   including the set, collector number and foil choice of each card
+8. Or use **Export** in the popup for CSV, Forge, MTGO, XMage, Arena, or a
    print-and-play PDF sheet
-
-> The **Copy for Mana Pool** and **Open Mana Pool** buttons are disabled pending
-> Mana Pool mass-entry support.
 
 ## Development
 
@@ -139,12 +139,13 @@ src/
     edhrec.ts                # Finds cards on EDHREC (waits for React to hydrate)
     botbox.ts                # Finds cards on BotBox (ISOLATED world)
     botbox-bridge.ts         # BotBox fallback data bridge (MAIN world)
-    manapool.ts              # Finds cards on Mana Pool + mass entry auto-paste
+    manapool.ts              # Finds cards on Mana Pool + mass entry hand-off for long lists
   shared/
     types.ts                 # CardEntry type, ID generation, list formatting
     storage.ts               # storage.local wrapper; serialized mutations
     manapool-api.ts          # Mana Pool + Scryfall pricing pipeline
     tcgplayer.ts             # TCGplayer affiliate links (Mass Entry, search)
+    manapool-entry.ts        # Mana Pool Mass Entry links
     scrape.ts                # Pure helpers for reading card names and URLs
     browser-api.ts           # Chrome/Firefox API shim
   popup/

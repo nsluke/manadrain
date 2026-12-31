@@ -1,7 +1,7 @@
 import { initOverlay } from "./overlay";
 import { ensureCardButton, watchPage, pageLoaded, wait } from "./card-buttons";
 import { parseCardUrl, realCardName } from "../shared/scrape";
-import { storageGet, storageRemove } from "../shared/browser-api";
+import { takeMassEntryHandoff } from "../shared/storage";
 
 const SOURCE = "manapool.com";
 
@@ -106,54 +106,43 @@ function processPage() {
   processTiles();
 }
 
-// -- Auto-paste mass entry on /add-deck page --
+// -- Mass entry (/add-deck) --
 
-function tryPasteMassEntry() {
-  if (!window.location.pathname.startsWith("/add-deck")) return;
+let massEntryHandled = false;
 
-  storageGet(["massEntryText", "massEntryAt"]).then((data) => {
-    // Storage is untyped, so narrow before using the values — reading
-    // `massEntryAt` as a number without checking made this a build error.
-    const text = typeof data.massEntryText === "string" ? data.massEntryText : "";
-    const at = typeof data.massEntryAt === "number" ? data.massEntryAt : 0;
-    if (!text) return;
-    // Only auto-paste if stored within the last 10 seconds
-    if (Date.now() - at > 10000) return;
+/**
+ * Paste a list handed over by the panel or popup.
+ *
+ * Lists normally arrive in the link itself (`?deck=`). This is the fallback
+ * for one too long for a URL: the opener leaves the text in storage and it is
+ * typed in here, once the page's own framework is running — a value set
+ * before then is discarded when the page hydrates.
+ */
+function pasteMassEntry() {
+  if (massEntryHandled || !window.location.pathname.startsWith("/add-deck")) return;
+  const textarea = document.querySelector<HTMLTextAreaElement>("textarea");
+  if (!textarea) return;
+  massEntryHandled = true;
 
-    const textarea = document.querySelector<HTMLTextAreaElement>("textarea");
-    if (!textarea) return;
+  takeMassEntryHandoff().then((text) => {
+    // Never overwrite a list that is already there.
+    if (!text || textarea.value.trim() !== "") return;
 
-    // Set the value and dispatch input event so SvelteKit picks up the change
-    const nativeSetter = Object.getOwnPropertyDescriptor(
-      HTMLTextAreaElement.prototype, "value"
-    )?.set;
-    if (nativeSetter) {
-      nativeSetter.call(textarea, text);
-    } else {
-      textarea.value = text;
-    }
+    // Set the value through the native setter and dispatch an input event so
+    // the page's own bindings pick the change up.
+    const nativeSetter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+    if (nativeSetter) nativeSetter.call(textarea, text);
+    else textarea.value = text;
     textarea.dispatchEvent(new Event("input", { bubbles: true }));
-
-    // Clear the stored text so it doesn't paste again on refresh
-    storageRemove(["massEntryText", "massEntryAt"]);
   });
 }
 
-initOverlay();
-tryPasteMassEntry();
-
-let massEntryPasted = false;
-
 function scan() {
   processPage();
-  if (!massEntryPasted && window.location.pathname.startsWith("/add-deck")) {
-    if (document.querySelector("textarea")) {
-      massEntryPasted = true;
-      tryPasteMassEntry();
-    }
-  }
+  pasteMassEntry();
 }
 
+initOverlay();
 // Mana Pool is a SvelteKit app; wait for it to take over its server-rendered
 // markup before adding anything to it.
 watchPage(scan, { ready: pageLoaded().then(() => wait(300)) });

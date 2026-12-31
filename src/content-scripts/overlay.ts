@@ -1,5 +1,7 @@
-import { CardEntry, formatTcgPlayerEntry, describePrinting } from "../shared/types";
+import { CardEntry, formatTcgPlayerEntry, formatMassEntry, describePrinting } from "../shared/types";
 import { tcgplayerSearchUrl, tcgplayerMassEntryLink } from "../shared/tcgplayer";
+import { manapoolMassEntryLink } from "../shared/manapool-entry";
+import { saveMassEntryHandoff } from "../shared/storage";
 import { runtime, sendMessage, isExtensionAlive } from "../shared/browser-api";
 
 const OVERLAY_ID = "mana-pool-shopping-overlay";
@@ -350,29 +352,14 @@ function getStyles(): string {
       border: 1px solid #4a3f2e;
     }
     .btn-danger:hover { color: #e74c3c; border-color: #c0392b; opacity: 1; }
-    /* Placeholders for features that are not live yet: present, but clearly not clickable. */
-    .btn-disabled {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 2px;
-      padding: 6px 8px;
-      background: transparent;
-      color: #8a7d6b;
-      border: 1px dashed #4a3f2e;
-      font-family: inherit;
-      font-size: 11px;
-      letter-spacing: 0;
-      text-transform: none;
-      cursor: default;
-    }
-    .btn-disabled:hover { opacity: 1; }
-    .btn-disabled .btn-sub {
-      font-size: 9px;
-      font-weight: 600;
-      text-transform: uppercase;
-      letter-spacing: 0.6px;
-      color: #6b5f50;
+    .btn-secondary {
+      padding: 8px 6px;
+      background: #2a2318;
+      color: #c9a84c;
+      border: 1px solid #6b5a3e;
+      /* Two to a row: a little tighter so each label stays on one line. */
+      font-size: 10px;
+      letter-spacing: 0.4px;
     }
 
     .empty-state {
@@ -477,17 +464,6 @@ function buildFabIcon(): SVGElement {
   );
 }
 
-function disabledButton(id: string, label: string): HTMLButtonElement {
-  const btn = el(
-    "button",
-    { class: "action-btn btn-disabled", id, type: "button", title: "Coming soon" },
-    el("span", {}, label),
-    el("span", { class: "btn-sub" }, "Coming soon"),
-  );
-  btn.disabled = true;
-  return btn;
-}
-
 function buildOverlay(root: ShadowRoot) {
   const style = el("style");
   style.textContent = getStyles();
@@ -530,8 +506,8 @@ function buildOverlay(root: ShadowRoot) {
       el(
         "div",
         { class: "btn-row" },
-        disabledButton("btn-copy", "Copy for Mana Pool"),
-        disabledButton("btn-open", "Open Mana Pool"),
+        el("button", { class: "action-btn btn-secondary", id: "btn-copy", type: "button" }, "Copy for Mana Pool"),
+        el("button", { class: "action-btn btn-secondary", id: "btn-open", type: "button" }, "Open Mana Pool"),
       ),
       el("button", { class: "action-btn btn-danger", id: "btn-clear", type: "button" }, "Clear List"),
     ),
@@ -875,6 +851,8 @@ function setupEvents() {
   tooltipImg.addEventListener("error", hideTooltip);
 
   root.getElementById("btn-tcgplayer")!.addEventListener("click", buyOnTcgplayer);
+  root.getElementById("btn-copy")!.addEventListener("click", copyForManapool);
+  root.getElementById("btn-open")!.addEventListener("click", openManapool);
 
   root.getElementById("btn-clear")!.addEventListener("click", () => {
     if (cards.length === 0) return;
@@ -891,34 +869,77 @@ function settleWithin(promise: Promise<unknown>, ms: number): Promise<void> {
   });
 }
 
-async function buyOnTcgplayer() {
-  if (cards.length === 0) {
-    showToast("Your list is empty", "info");
-    return;
-  }
-  const link = tcgplayerMassEntryLink(cards);
-
-  // The list rides in the link whenever it fits. It is copied as well, so a
-  // list too long for a URL can still be pasted into Mass Entry by hand.
+/** Copy text, resolving to whether it worked. Never rejects, never hangs. */
+async function copyToClipboard(text: string): Promise<boolean> {
   let copied = false;
   try {
-    const write = navigator.clipboard.writeText(formatTcgPlayerEntry(cards)).then(() => {
+    const write = navigator.clipboard.writeText(text).then(() => {
       copied = true;
     });
-    // Finish the copy before the new tab takes focus away from this page.
+    // Bounded, so a caller about to open a tab finishes the copy before that
+    // tab takes focus away from this page — but is never left waiting on it.
     await settleWithin(write, 500);
   } catch {
     // Clipboard unavailable (insecure page, permission denied).
   }
+  return copied;
+}
+
+/** Open one of the store links, through the background when it is reachable. */
+async function openStoreTab(url: string) {
+  const response = isExtensionAlive()
+    ? await sendMessage<{ opened?: boolean }>({ type: "OPEN_TAB", url })
+    : undefined;
+  if (!response?.opened) window.open(url, "_blank", "noopener");
+}
+
+function listIsEmpty(): boolean {
+  if (cards.length > 0) return false;
+  showToast("Your list is empty", "info");
+  return true;
+}
+
+async function buyOnTcgplayer() {
+  if (listIsEmpty()) return;
+  const link = tcgplayerMassEntryLink(cards);
+
+  // The list rides in the link whenever it fits. It is copied as well, so a
+  // list too long for a URL can still be pasted into Mass Entry by hand.
+  const copied = await copyToClipboard(formatTcgPlayerEntry(cards));
 
   if (link.prefilled) showToast("Opening TCGPlayer with your list…");
   else if (copied) showToast("List copied. Paste it into TCGPlayer Mass Entry.", "success", 5000);
   else showToast("Your list is too long to send. Copy it from the ManaDrain popup.", "error", 6000);
 
-  const response = isExtensionAlive()
-    ? await sendMessage<{ opened?: boolean }>({ type: "OPEN_TAB", url: link.url })
-    : undefined;
-  if (!response?.opened) window.open(link.url, "_blank", "noopener");
+  await openStoreTab(link.url);
+}
+
+async function copyForManapool() {
+  if (listIsEmpty()) return;
+  if (await copyToClipboard(formatMassEntry(cards))) showToast("Copied for Mana Pool");
+  else showToast("Could not copy. Use Copy as Text in the ManaDrain popup.", "error", 5000);
+}
+
+async function openManapool() {
+  if (listIsEmpty()) return;
+  const link = manapoolMassEntryLink(cards);
+
+  if (link.prefilled) {
+    showToast("Opening Mana Pool with your list…");
+  } else {
+    // Too long for a link. Leave the list for the Mana Pool page to pick up,
+    // and put it on the clipboard as well in case that does not happen.
+    const text = formatMassEntry(cards);
+    await saveMassEntryHandoff(text);
+    const copied = await copyToClipboard(text);
+    showToast(
+      copied ? "Opening Mana Pool. Your list is also on the clipboard." : "Opening Mana Pool…",
+      "success",
+      5000,
+    );
+  }
+
+  await openStoreTab(link.url);
 }
 
 /**

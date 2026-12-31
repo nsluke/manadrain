@@ -2,7 +2,8 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { until, By } from "selenium-webdriver";
 import { launchFirefox, buildXpi, type FirefoxFixture } from "./firefox-harness";
 import {
-  PIXEL, scryfallCardPage, scryfallSearchPage, edhrecPage, manapoolBrowsePage, manapoolCardPage, botboxPage,
+  PIXEL, scryfallCardPage, scryfallSearchPage, edhrecPage, manapoolBrowsePage, manapoolCardPage,
+  manapoolMassEntryPage, botboxPage,
 } from "../src/test-support/site-fixtures";
 
 /**
@@ -68,6 +69,45 @@ async function open(url: string, html: string) {
 async function openScryfall(html = scryfallCardPage()) {
   await open("http://scryfall.com/card/c21/263/sol-ring", html);
   await poll<number>(`return document.querySelectorAll('[data-mana-pool-btn]').length;`, (n) => n > 0);
+}
+
+/**
+ * Run `action`, wait for the tab it opens, and return the address that tab was
+ * sent to. HTTPS is routed to a dead port here, so the tab never loads — but
+ * it keeps its address. Waits for an address starting with `prefix` rather
+ * than reading whatever the tab shows first (it starts out blank).
+ */
+async function addressOfTabOpenedBy(action: () => Promise<unknown>, prefix: string): Promise<string> {
+  const home = await ff.driver.getWindowHandle();
+  const before = await ff.driver.getAllWindowHandles();
+  await action();
+
+  let fresh: string | undefined;
+  for (let i = 0; i < 100 && !fresh; i++) {
+    fresh = (await ff.driver.getAllWindowHandles()).find((h) => !before.includes(h));
+    if (!fresh) await new Promise((r) => setTimeout(r, 100));
+  }
+  if (!fresh) throw new Error("no tab was opened");
+
+  await ff.driver.switchTo().window(fresh);
+  try {
+    return await poll<string>(
+      `const href = String(location.href || "");
+       if (href.startsWith("about:neterror")) return new URL(href).searchParams.get("u") || "";
+       return href;`,
+      (v) => typeof v === "string" && v.startsWith(prefix),
+      15_000,
+    );
+  } finally {
+    await ff.driver.close();
+    await ff.driver.switchTo().window(home);
+  }
+}
+
+/** What Mana Pool's page does with the `deck` parameter. */
+function decodeDeck(url: string): string {
+  const param = new URL(url).searchParams.get("deck")!;
+  return Buffer.from(param.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
 }
 
 /** Empty the list through the overlay's own Clear button. */
@@ -186,39 +226,26 @@ describe("firefox: add round-trip through the background script", () => {
 
   it("opens TCGplayer through the affiliate redirect from the panel's buy button", async () => {
     await openScryfall();
-    const before = await ff.driver.getAllWindowHandles();
-    await ff.driver.executeScript(shadowClick("#btn-tcgplayer"));
-
-    let fresh: string | undefined;
-    for (let i = 0; i < 100 && !fresh; i++) {
-      fresh = (await ff.driver.getAllWindowHandles()).find((h) => !before.includes(h));
-      if (!fresh) await new Promise((r) => setTimeout(r, 100));
-    }
-    expect(fresh, "the buy button opened no tab").toBeTruthy();
-
-    const home = await ff.driver.getWindowHandle();
-    await ff.driver.switchTo().window(fresh!);
-    // HTTPS is routed to a dead port, so the tab never loads — but it keeps
-    // the address it was sent to. Wait for that address rather than reading
-    // whatever the tab happens to show first (it starts out blank).
-    let address = "";
-    try {
-      address = await poll<string>(
-        `const href = String(location.href || "");
-         if (href.startsWith("about:neterror")) return new URL(href).searchParams.get("u") || "";
-         return href;`,
-        (v) => typeof v === "string" && v.startsWith("https://partner.tcgplayer.com/"),
-        15_000,
-      );
-    } finally {
-      await ff.driver.close();
-      await ff.driver.switchTo().window(home);
-    }
+    const address = await addressOfTabOpenedBy(
+      () => ff.driver.executeScript(shadowClick("#btn-tcgplayer")),
+      "https://partner.tcgplayer.com/",
+    );
 
     expect(address).toMatch(/^https:\/\/partner\.tcgplayer\.com\/c\/6033214\/1830156\/21018\?u=/);
     const destination = new URL(new URL(address).searchParams.get("u")!);
     expect(destination.pathname).toBe("/massentry");
     expect(destination.searchParams.get("c")).toBe("2 Sol Ring");
+  });
+
+  it("opens Mana Pool mass entry with the list in the link", async () => {
+    await openScryfall();
+    const address = await addressOfTabOpenedBy(
+      () => ff.driver.executeScript(shadowClick("#btn-open")),
+      "https://manapool.com/",
+    );
+
+    expect(address.startsWith("https://manapool.com/add-deck?deck=")).toBe(true);
+    expect(decodeDeck(address)).toBe("2 Sol Ring [C21] 263");
   });
 
   it("removes the card from the overlay", async () => {
@@ -279,6 +306,27 @@ describe("firefox: extension pages", () => {
       await close();
     }
     await clearViaOverlay();
+  });
+});
+
+describe("firefox: mana pool mass entry hand-off", () => {
+  it("types a handed-over list into the mass entry box", async () => {
+    // The fallback for a list too long for a link. Leave one in storage the
+    // way the panel does, then visit the page it is meant for.
+    await openScryfall();
+    const close = await ff.openExtensionPage("popup/popup.html");
+    try {
+      await ff.driver.executeAsyncScript(
+        `const done = arguments[arguments.length - 1];
+         browser.storage.local.set({ massEntryText: "1 Sol Ring\\n2 Lightning Bolt", massEntryAt: Date.now() }).then(() => done());`,
+      );
+    } finally {
+      await close();
+    }
+
+    await open("http://manapool.com/add-deck", manapoolMassEntryPage());
+    const value = await poll<string>(`return document.querySelector("textarea").value;`, (v) => v !== "");
+    expect(value).toBe("1 Sol Ring\n2 Lightning Bolt");
   });
 });
 

@@ -2,6 +2,7 @@ import { addCard, removeCard, updateQuantity, adjustQuantity, toggleFoil, clearC
 import { fetchCardPrices } from "./shared/manapool-api";
 import type { CardEntry } from "./shared/types";
 import { isTcgplayerUrl } from "./shared/tcgplayer";
+import { isManapoolMassEntryUrl } from "./shared/manapool-entry";
 import { api, runtime, sendMessage, sendMessageToTab, queryTabs, createTab } from "./shared/browser-api";
 
 const action = api.action;
@@ -97,8 +98,9 @@ runtime.onMessage.addListener((message: any, _sender: any, sendResponse: (respon
     case "OPEN_TAB":
       // Content scripts ask the background to open the tab: a `window.open`
       // from a page script context is at the mercy of the popup blocker.
-      // Only ever our own TCGplayer links — never a URL a page could choose.
-      if (isTcgplayerUrl(message.url)) {
+      // Only ever the store links this extension builds — never a URL a page
+      // could choose.
+      if (isTcgplayerUrl(message.url) || isManapoolMassEntryUrl(message.url)) {
         createTab(message.url).then((opened) => sendResponse({ opened }));
       } else {
         sendResponse({ opened: false });
