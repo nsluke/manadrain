@@ -18,6 +18,14 @@ export interface FirefoxFixture {
   /** Serve this HTML for every subsequent proxied request. */
   serve(html: string): void;
   extensionUrl(p: string): string;
+  /**
+   * Open one of the extension's own pages (popup, print) in a new tab and
+   * switch the driver to it. Returns a function that closes the tab and
+   * switches back.
+   */
+  openExtensionPage(p: string): Promise<() => Promise<void>>;
+  /** Every request the proxy answered, as `host + path`. */
+  requests: string[];
   close(): Promise<void>;
 }
 
@@ -39,8 +47,10 @@ export function buildXpi(): void {
  */
 export async function launchFirefox(): Promise<FirefoxFixture> {
   let currentHtml = "<html><body></body></html>";
+  const requests: string[] = [];
 
   const proxy = http.createServer((req, res) => {
+    requests.push(req.url ?? "");
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
     res.end(currentHtml);
   });
@@ -71,7 +81,16 @@ export async function launchFirefox(): Promise<FirefoxFixture> {
   opts.setPreference("browser.cache.memory.enable", false);
   opts.setPreference("network.http.use-cache", false);
 
-  const driver = await new Builder().forBrowser("firefox").setFirefoxOptions(opts).build();
+  // geckodriver will not navigate to moz-extension:// URLs, but with system
+  // access it can run privileged script — which is how openExtensionPage()
+  // gets the popup and print pages into a tab.
+  const service = new firefox.ServiceBuilder().addArguments("--allow-system-access");
+  const driver = await new Builder()
+    .forBrowser("firefox")
+    .setFirefoxOptions(opts)
+    .setFirefoxService(service)
+    .build();
+  const privileged = driver as unknown as firefox.Driver;
   // installAddon lives on the Firefox-specific driver, which Builder types as
   // the generic WebDriver.
   await (driver as unknown as firefox.Driver).installAddon(XPI, true);
@@ -81,8 +100,36 @@ export async function launchFirefox(): Promise<FirefoxFixture> {
     serve(html) {
       currentHtml = html;
     },
+    requests,
     extensionUrl(p) {
       return `moz-extension://${EXT_UUID}/${p}`;
+    },
+    async openExtensionPage(p) {
+      const home = await driver.getWindowHandle();
+      const before = await driver.getAllWindowHandles();
+      await privileged.setContext(firefox.Context.CHROME);
+      try {
+        await driver.executeScript(
+          `const win = Services.wm.getMostRecentWindow("navigator:browser");
+           win.gBrowser.selectedTab = win.gBrowser.addTab(arguments[0], {
+             triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+           });`,
+          `moz-extension://${EXT_UUID}/${p}`,
+        );
+      } finally {
+        await privileged.setContext(firefox.Context.CONTENT);
+      }
+      let fresh: string | undefined;
+      for (let i = 0; i < 50 && !fresh; i++) {
+        fresh = (await driver.getAllWindowHandles()).find((h) => !before.includes(h));
+        if (!fresh) await new Promise((r) => setTimeout(r, 100));
+      }
+      if (!fresh) throw new Error(`extension page ${p} did not open`);
+      await driver.switchTo().window(fresh);
+      return async () => {
+        await driver.close();
+        await driver.switchTo().window(home);
+      };
     },
     async close() {
       await driver.quit().catch(() => {});

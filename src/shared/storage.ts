@@ -48,6 +48,10 @@ function normalize(raw: unknown): StorageData {
     if (typeof card.addedFrom !== "string") card.addedFrom = "unknown";
     const addedAt = Number(card.addedAt);
     card.addedAt = Number.isFinite(addedAt) ? addedAt : 0;
+    // Only ever set by the pricing pipeline, but it ends up in an <img src>.
+    if (typeof card.imageUrl !== "string" || !card.imageUrl.startsWith("https://cards.scryfall.io/")) {
+      delete card.imageUrl;
+    }
   }
 
   return { cards, overlayExpanded: data.overlayExpanded === true };
@@ -203,7 +207,7 @@ export function importData(json: string): Promise<CardEntry[]> {
 }
 
 export function updateCardPrices(
-  updates: { id: string; price: number | null; available: boolean; foilOnly?: boolean }[]
+  updates: { id: string; price: number | null; available: boolean; foilOnly?: boolean; imageUrl?: string }[]
 ): Promise<CardEntry[]> {
   return serialize(async () => {
     const data = await loadCards();
@@ -214,6 +218,7 @@ export function updateCardPrices(
         card.manaPoolAvailable = update.available;
         card.pricedAt = Date.now();
         delete card.priceStale;
+        if (update.imageUrl) card.imageUrl = update.imageUrl;
         if (update.foilOnly != null) {
           card.foilOnly = update.foilOnly;
           if (update.foilOnly && !card.foil) {

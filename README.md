@@ -1,26 +1,27 @@
 # ManaDrain
 
-A Chrome extension that lets Magic: The Gathering players collect cards from popular MTG websites into a shopping list for [Mana Pool](https://manapool.com).
+A Chrome and Firefox extension that lets Magic: The Gathering players collect cards from popular MTG websites into one shopping list, priced live, and send it to TCGplayer in a click.
 
 ## Supported Sites
 
-- **Scryfall** (scryfall.com) — Card detail pages and search results
-- **EDHREC** (edhrec.com) — Commander recommendations and card pages
-- **BotBox** (botbox.dev) — Pack simulator cards
-- **Mana Pool** (manapool.com) — Card listings and browse pages
+- **Scryfall** (scryfall.com) — Card pages, search results (image and full views) and set pages
+- **EDHREC** (edhrec.com) — Card tiles, plus the text and table views
+- **BotBox** (botbox.dev) — Pack simulator pulls
+- **Mana Pool** (manapool.com) — Browse and search results, card pages and "more printings" carousels
 
 ## Features
 
-- **Toggle buttons** on card images across all supported sites — hover to show, click to add/remove
-- **Floating overlay panel** with your shopping list, quantity controls, and running price total
-- **Live pricing** from Mana Pool API with Scryfall fallback, including foil and etched variants
+- **Toggle buttons** on cards across all supported sites — hover a card to show its button, click to add, click again to remove. Cards already in your list keep a ✓.
+- **Floating panel** on every supported site with your list, quantity controls, and a running price total
+- **Buy on TCGPlayer** — opens TCGplayer Mass Entry with your list already filled in (and copies it to the clipboard as a fallback for very long lists)
+- **Live pricing** from the Mana Pool API with Scryfall fallback, including foil and etched variants
 - **Foil support** — toggle foil per card, auto-detected for foil-only printings
 - **Sorting** — by recently added, alphabetical, or price
-- **Mass entry export** — copies your list in Mana Pool format and auto-pastes into manapool.com/add-deck
-- **Card links** — click any card name to go directly to its Mana Pool listing
-- **Card image tooltips** — hover over card names to preview the card
-- **Persistent storage** via `chrome.storage.local` across sessions
-- **MTG-themed UI** — gold and mahogany design with Cinzel font
+- **Card links** — click any card name to find it on TCGplayer
+- **Card previews** — hover a row in the panel to see the card
+- **Exports** — CSV, Forge, MTGO, XMage, Arena, plain text, and a print-and-play sheet
+- **Persistent storage** via `storage.local` across sessions
+- **MTG-themed UI** — gold and mahogany, shared by the panel, the popup and the print page
 
 ## Screenshots
 
@@ -42,6 +43,9 @@ A Chrome extension that lets Magic: The Gathering players collect cards from pop
 4. Enable **Developer mode** (toggle in top-right)
 5. Click **Load unpacked** and select the unzipped folder
 6. Visit any supported site and start collecting cards
+
+After updating the extension, reload any supported-site tabs that were already
+open. (A tab still running the previous version will tell you so.)
 
 ### From Source
 
@@ -67,11 +71,12 @@ BotBox integration relies on `MAIN`-world content scripts).
 ## Usage
 
 1. Browse to any supported MTG site
-2. Hover over a card image to see the **+** button
+2. Hover over a card to see the **+** button
 3. Click to add it to your list (click again to remove)
-4. Click the floating **⬣** button (bottom-right) to expand your shopping list
+4. Click the floating gold button (bottom-right) to open your shopping list
 5. Toggle foil, adjust quantities, sort your list
-6. Click **Buy on TCGPlayer** to copy your list and open TCGPlayer's Mass Entry page
+6. Click **Buy on TCGPlayer** to open TCGplayer's Mass Entry page with your list
+   already entered
 7. Or use **Export** in the popup for CSV, Forge, MTGO, XMage, Arena, or a
    print-and-play PDF sheet
 
@@ -98,19 +103,26 @@ Three layers:
 | Layer | Command | What it covers |
 |-------|---------|----------------|
 | Unit / DOM | `npm test` | Pure logic plus content scripts against a simulated DOM. Runs the message-passing paths twice — once with Chrome's promise-based `chrome.*`, once with Firefox's promise `browser.*` + callback-style `chrome.*` — so cross-browser API bugs surface without a browser. |
-| E2E Chrome | `npm run test:e2e:chrome` | Real Chromium with the extension loaded: injection, storage, badge, popup sync, print page, XSS and permission checks. |
-| E2E Firefox | `npm run test:e2e:firefox` | Real Firefox with the extension installed as a temporary add-on: injection and the full content script → background → storage → overlay round trip. |
+| E2E Chrome | `npm run test:e2e:chrome` | Real Chromium with the extension loaded: buttons on every site, hover styling, storage, badge, panel layout, popup, print page, the TCGplayer hand-off, XSS and permission checks. |
+| E2E Firefox | `npm run test:e2e:firefox` | Real Firefox with the extension installed as a temporary add-on: buttons on every site, the full content script → background → storage → panel round trip, and the popup and print pages. |
 
-Both E2E suites are hermetic — every request is served from a local fixture and
-anything escaping to the real network fails the run. Site pages are served on
-the real hostnames (via request interception in Chrome, a local proxy in
-Firefox) because the manifest only injects on those origins.
+**Site fixtures.** Every suite runs against `src/test-support/site-fixtures.ts`:
+trimmed copies of the markup the four sites actually serve. These sites redesign
+without notice, and a redesign is the most likely way for this extension to
+break. When one does, capture the new markup into the fixture first and let the
+tests show what stopped working.
+
+Both E2E suites are hermetic — every request is served from a local fixture, and
+nothing can reach the real network (Chromium runs with hostname resolution
+disabled; Firefox sends HTTP to a local proxy and HTTPS to a dead port). Site
+pages are served on the real hostnames because the manifest only injects on
+those origins.
 
 Firefox notes: extensions need the full `dist-firefox` build packaged as an XPI,
-which `test:e2e:firefox` does automatically. Geckodriver refuses to navigate to
-`moz-extension://` URLs, so the popup and print pages are not driven in Firefox;
-their behaviour under Firefox's API shape is covered by the dual-shape unit
-tests instead.
+which `test:e2e:firefox` does automatically. Geckodriver will not navigate to
+`moz-extension://` URLs, so the harness opens the popup and print pages from
+privileged script instead (`openExtensionPage`), which needs geckodriver's
+`--allow-system-access`.
 
 After rebuilding, reload the extension in `chrome://extensions/`.
 
@@ -121,24 +133,32 @@ src/
   service-worker.ts          # Background: message routing, storage, badge, pricing
   content-scripts/
     overlay.ts               # Shadow DOM floating panel (shared across all sites)
-    scryfall.ts              # Scryfall card detection + toggle buttons
-    edhrec.ts                # EDHREC card detection
-    botbox.ts                # BotBox card detection (ISOLATED world)
-    botbox-bridge.ts         # BotBox data bridge (MAIN world)
-    manapool.ts              # Mana Pool card detection + mass entry auto-paste
+    card-buttons.ts          # The add/remove button and page watcher every site uses
+    page.css                 # Button styling, injected by the manifest
+    scryfall.ts              # Finds cards on Scryfall
+    edhrec.ts                # Finds cards on EDHREC (waits for React to hydrate)
+    botbox.ts                # Finds cards on BotBox (ISOLATED world)
+    botbox-bridge.ts         # BotBox fallback data bridge (MAIN world)
+    manapool.ts              # Finds cards on Mana Pool + mass entry auto-paste
   shared/
-    types.ts                 # CardEntry type, ID generation, mass entry formatting
-    storage.ts               # chrome.storage.local wrapper for persistent data
+    types.ts                 # CardEntry type, ID generation, list formatting
+    storage.ts               # storage.local wrapper; serialized mutations
     manapool-api.ts          # Mana Pool + Scryfall pricing pipeline
-    checkmark-state.ts       # Persistent button state for re-rendering sites
+    tcgplayer.ts             # TCGplayer affiliate links (Mass Entry, search)
+    scrape.ts                # Pure helpers for reading card names and URLs
+    browser-api.ts           # Chrome/Firefox API shim
   popup/
     popup.html/ts/css        # Extension popup UI
+  print/
+    print.html/ts/css        # Print-and-play sheet
+  test-support/
+    site-fixtures.ts         # Real-site-shaped markup shared by all test suites
 ```
 
 ## Tech Stack
 
 - TypeScript
-- Chrome Extension Manifest V3
+- WebExtension Manifest V3 (Chrome, Firefox 128+)
 - esbuild
 - Vitest
 - Vanilla DOM (no frameworks)

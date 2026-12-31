@@ -28,10 +28,16 @@ function esc(s: string): string {
 }
 
 function hostileScryfallPage(): string {
+  // The name is read from the card image's label, with the text column as a
+  // fallback, so the payload goes in both.
   return `<!doctype html><html><head><title>${esc(PAYLOAD)} · Set (C21) #263 · Scryfall</title></head>
   <body>
-    <span class="card-text-card-name">${esc(PAYLOAD)}</span>
-    <div class="card-image-front"><img src="${PIXEL}" alt="card"></div>
+    <div class="card-profile">
+      <div class="card-image"><div class="card-image-front">
+        <img src="${PIXEL}" alt="${esc(PAYLOAD)} (Some Set #263)" title="${esc(PAYLOAD)} (Some Set #263)">
+      </div></div>
+      <div class="card-text"><span class="card-text-card-name">${esc(PAYLOAD)}</span></div>
+    </div>
   </body></html>`;
 }
 

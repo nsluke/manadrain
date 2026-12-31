@@ -1,317 +1,109 @@
-import { initOverlay, addCardFromSite, getCards, removeCardById, onCardsUpdated } from "./overlay";
-import { makeCardId } from "../shared/types";
+import { initOverlay } from "./overlay";
+import { ensureCardButton, watchPage, pageLoaded, wait } from "./card-buttons";
+import { parseCardUrl, realCardName } from "../shared/scrape";
 import { storageGet, storageRemove } from "../shared/browser-api";
 
 const SOURCE = "manapool.com";
-const PROCESSED_ATTR = "data-mana-pool-processed";
-const BTN_ATTR = "data-mana-pool-btn";
-/**
- * Marks grid tiles whose button is created on mouseenter and destroyed on
- * mouseleave. Only those may have an unselected button removed on refresh —
- * a card detail page's button is created once and must never be reaped.
- */
-const HOVER_ATTR = "data-mp-hover";
-/**
- * Marks an element whose hover listeners are already attached. Kept separate
- * from PROCESSED_ATTR because the SPA navigation reset clears that one, and
- * SvelteKit reuses DOM nodes across navigations — re-processing an element
- * would otherwise stack a fresh pair of listeners on it every time.
- */
-const BOUND_ATTR = "data-mp-bound";
 
-function parseCardUrl(url: string): { set: string; collectorNumber: string; name: string } | null {
-  const match = url.match(/\/card\/([a-z0-9]+)\/([^/]+)\/([^/?#]+)/i);
-  if (!match) return null;
-  return {
-    set: match[1],
-    collectorNumber: decodeURIComponent(match[2]),
-    name: decodeURIComponent(match[3]).replace(/-/g, " "),
-  };
-}
-
-function isCardInList(name: string, set?: string, collectorNumber?: string): boolean {
-  const id = makeCardId(name, set, collectorNumber);
-  return getCards().some((c) => c.id === id);
-}
+/** A card in a browse grid, a search result, or a "more printings" carousel. */
+const TILE = 'li[data-browse-item-key^="card:"], li[data-card-id], article';
+const CARD_IMAGE = 'img[src*="images.manapool.com/products/mtg/cards/"]';
 
 /**
- * Get the card name from the page. Tries:
- * 1. <title> tag (format: "Card Name - Set Name")
- * 2. <h1> element
- * 3. Card image alt text (format: "Card Name - Set Name - Finish")
- * 4. URL fallback
+ * Mana Pool layers a click-through link (z-30) and a foil sheen (z-50) over
+ * each card image, inside a wrapper that forms its own stacking context. The
+ * button has to sit above both, and being inside that wrapper it cannot
+ * escape over the site's header.
  */
-function getCardName(fallback: string): string {
-  const titleTag = document.querySelector("title");
-  if (titleTag?.textContent) {
-    const titleName = titleTag.textContent.split(" - ")[0]?.trim();
-    if (titleName) return titleName;
-  }
+const BUTTON_LAYER = 60;
 
-  const h1 = document.querySelector("h1");
-  if (h1?.textContent?.trim()) {
-    return h1.textContent.trim();
+/**
+ * The element a card's button is positioned against: the closest wrapper
+ * around the image that is already positioned, so nothing on Mana Pool's side
+ * has to be restyled to host the button.
+ */
+function imageFrame(img: HTMLElement, boundary: Element | null): HTMLElement | null {
+  let el = img.parentElement;
+  for (let depth = 0; el && el !== boundary && depth < 5; depth++, el = el.parentElement) {
+    const position = window.getComputedStyle(el).position;
+    if (position && position !== "static") return el;
   }
-
-  const img = document.querySelector<HTMLImageElement>('img[src*="images.manapool.com/products/mtg/cards/normal/"]');
-  if (img?.alt) {
-    const altName = img.alt.split(" - ")[0]?.trim();
-    if (altName) return altName;
-  }
-
-  return fallback;
+  return img.parentElement;
 }
 
-// -- Toggle button --
-
-function setButtonState(btn: HTMLElement, selected: boolean) {
-  btn.setAttribute("data-selected", String(selected));
-  btn.textContent = selected ? "✓" : "+";
-  btn.style.opacity = selected ? "1" : "0.6";
-  if (selected) {
-    btn.style.background = "linear-gradient(180deg, #c9a84c, #9e7b2f)";
-    btn.style.borderColor = "#d4af37";
-    btn.style.boxShadow = "0 2px 8px rgba(184, 148, 46, 0.5)";
-    btn.style.color = "#1a1410";
-  } else {
-    btn.style.background = "linear-gradient(135deg, #b8942e, #d4af37)";
-    btn.style.borderColor = "#c9a84c";
-    btn.style.boxShadow = "0 2px 8px rgba(184, 148, 46, 0.4)";
-    btn.style.color = "#1a1410";
-  }
+function isThumbnail(img: HTMLImageElement): boolean {
+  return (img.getAttribute("src") || "").includes("/cards/small/");
 }
 
-function createToggleButton(name: string, set?: string, collectorNumber?: string): HTMLElement {
-  const selected = isCardInList(name, set, collectorNumber);
+/** Image alt text reads "Card Name - Set Name - Finish". */
+function nameFromAlt(alt: string | null | undefined): string {
+  return alt ? alt.split(" - ")[0].trim() : "";
+}
 
-  const btn = document.createElement("button");
-  btn.title = "Add to ManaDrain Shopping List";
-  btn.setAttribute(BTN_ATTR, "true");
-  btn.setAttribute("data-mp-name", name);
-  if (set) btn.setAttribute("data-mp-set", set);
-  if (collectorNumber) btn.setAttribute("data-mp-number", collectorNumber);
-  btn.setAttribute("style", `
-    position: absolute;
-    top: 6px;
-    right: 6px;
-    width: 28px;
-    height: 28px;
-    border-radius: 50%;
-    border: 2px solid;
-    color: white;
-    font-size: 18px;
-    font-weight: 700;
-    cursor: pointer;
-    z-index: 10000;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    line-height: 1;
-    transition: transform 0.12s, box-shadow 0.12s;
-    padding: 0;
-    font-family: -apple-system, system-ui, sans-serif;
-  `);
-  setButtonState(btn, selected);
+// -- Browse grids, search results, carousels --
 
-  btn.addEventListener("mouseenter", () => {
-    btn.style.transform = "scale(1.15)";
-  });
-  btn.addEventListener("mouseleave", () => {
-    btn.style.transform = "scale(1)";
-  });
-  btn.addEventListener("click", (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    const isSelected = btn.getAttribute("data-selected") === "true";
-    if (isSelected) {
-      removeCardById(makeCardId(name, set, collectorNumber));
-      setButtonState(btn, false);
-    } else {
-      addCardFromSite(name, set, collectorNumber, SOURCE);
-      setButtonState(btn, true);
-    }
-  });
-  return btn;
+function processTiles() {
+  const seen = new Set<Element>();
+  for (const link of document.querySelectorAll<HTMLAnchorElement>('a[href*="/card/"]')) {
+    const tile = link.closest(TILE);
+    if (!tile || seen.has(tile)) continue;
+    seen.add(tile);
+
+    const parsed = parseCardUrl(link.getAttribute("href") || "");
+    const img = tile.querySelector<HTMLImageElement>(CARD_IMAGE);
+    if (!parsed || !img) continue;
+    const frame = imageFrame(img, tile);
+    if (!frame) continue;
+
+    const title =
+      tile.querySelector("h3")?.textContent?.trim() ||
+      nameFromAlt(img.getAttribute("alt")) ||
+      parsed.name;
+    const name = realCardName(title, parsed.name);
+
+    ensureCardButton(frame, { name, set: parsed.set, collectorNumber: parsed.collectorNumber }, SOURCE, {
+      zIndex: BUTTON_LAYER,
+      // The image is covered by the tile's own link, so key the reveal to the tile.
+      hoverScope: tile as HTMLElement,
+    });
+  }
 }
 
 // -- Card detail page --
 
+function pageCardName(fallback: string): string {
+  const heading = document.querySelector("h1")?.textContent?.trim();
+  if (heading) return heading;
+
+  // "Sol Ring (C21 #263) from $1.37 – MTG Card Prices | Mana Pool"
+  const title = document.title.split(/ \(| - | – | \| /)[0]?.trim();
+  if (title) return title;
+
+  return fallback;
+}
+
 function processCardPage() {
   const parsed = parseCardUrl(window.location.pathname);
   if (!parsed) return;
+  const card = {
+    name: realCardName(pageCardName(parsed.name), parsed.name),
+    set: parsed.set,
+    collectorNumber: parsed.collectorNumber,
+  };
 
-  const name = getCardName(parsed.name);
-
-  // Target the image containers (div.image-container wraps the card img)
-  const imageContainers = document.querySelectorAll<HTMLElement>("div.image-container");
-
-  for (const container of imageContainers) {
-    if (container.hasAttribute(PROCESSED_ATTR)) continue;
-
-    // Only target the large desktop image, skip small thumbnails
-    const img = container.querySelector<HTMLImageElement>("img");
-    if (!img) continue;
-    if (img.src && img.src.includes("/cards/small/")) continue;
-
-    container.setAttribute(PROCESSED_ATTR, "true");
-
-    const computed = window.getComputedStyle(container);
-    if (computed.position === "static") {
-      container.style.position = "relative";
-    }
-
-    container.setAttribute("data-mp-name", name);
-    container.setAttribute("data-mp-set", parsed.set);
-    container.setAttribute("data-mp-number", parsed.collectorNumber);
-
-    container.appendChild(createToggleButton(name, parsed.set, parsed.collectorNumber));
-  }
-
-  // Fallback: if no image containers found, try any card image
-  if (document.querySelectorAll(`[${PROCESSED_ATTR}]`).length === 0) {
-    const cardImgs = document.querySelectorAll<HTMLImageElement>(
-      'img[src*="images.manapool.com/products/mtg/cards/normal/"]'
-    );
-    for (const img of cardImgs) {
-      const parent = img.parentElement;
-      if (!parent || parent.hasAttribute(PROCESSED_ATTR)) continue;
-      parent.setAttribute(PROCESSED_ATTR, "true");
-
-      const computed = window.getComputedStyle(parent);
-      if (computed.position === "static") {
-        parent.style.position = "relative";
-      }
-
-      parent.appendChild(createToggleButton(name, parsed.set, parsed.collectorNumber));
-    }
+  for (const img of document.querySelectorAll<HTMLImageElement>(CARD_IMAGE)) {
+    // Tiles on this page are *other* cards (more printings, similar cards) and
+    // get their own identity in processTiles(). Treating every image on the
+    // page as this card put its name on all fifty of them.
+    if (img.closest(TILE) || isThumbnail(img)) continue;
+    const frame = imageFrame(img, null);
+    if (frame) ensureCardButton(frame, card, SOURCE, { alwaysVisible: true, zIndex: BUTTON_LAYER });
   }
 }
-
-// -- Browse / search results --
-
-function processSearchResults() {
-  const cardLinks = document.querySelectorAll<HTMLAnchorElement>(
-    'a[href*="/card/"]'
-  );
-
-  for (const link of cardLinks) {
-    const href = link.getAttribute("href") || "";
-    const parsed = parseCardUrl(href);
-    if (!parsed) continue;
-
-    const img = link.querySelector("img");
-    if (!img) continue;
-
-    // Find the closest grid item or use the link itself
-    const container = link.closest("li") || link;
-    if (container.hasAttribute(PROCESSED_ATTR)) continue;
-    container.setAttribute(PROCESSED_ATTR, "true");
-
-    const el = container as HTMLElement;
-    const computed = window.getComputedStyle(el);
-    if (computed.position === "static") {
-      el.style.position = "relative";
-    }
-
-    // Get card name from image alt (format: "Card Name - Set Name - Finish")
-    const cardName = img.alt
-      ? img.alt.split(" - ")[0].trim()
-      : parsed.name;
-
-    el.setAttribute("data-mp-name", cardName);
-    el.setAttribute("data-mp-set", parsed.set);
-    el.setAttribute("data-mp-number", parsed.collectorNumber);
-    el.setAttribute(HOVER_ATTR, "true");
-
-    // Show button if already in list
-    if (isCardInList(cardName, parsed.set, parsed.collectorNumber)) {
-      el.appendChild(createToggleButton(cardName, parsed.set, parsed.collectorNumber));
-    }
-
-    // Attach hover listeners at most once per element, even if the SPA reset
-    // causes this element to be processed again after a navigation.
-    if (el.hasAttribute(BOUND_ATTR)) continue;
-    el.setAttribute(BOUND_ATTR, "true");
-
-    // Show button on hover. Read the identity from the element rather than
-    // closing over it, so a reused node picks up its current card.
-    el.addEventListener("mouseenter", () => {
-      if (el.querySelector(`[${BTN_ATTR}]`)) return;
-      const name = el.getAttribute("data-mp-name");
-      if (!name) return;
-      el.appendChild(
-        createToggleButton(
-          name,
-          el.getAttribute("data-mp-set") || undefined,
-          el.getAttribute("data-mp-number") || undefined,
-        ),
-      );
-    });
-
-    // Hide button on mouse leave if not selected
-    el.addEventListener("mouseleave", () => {
-      const btn = el.querySelector(`[${BTN_ATTR}]`) as HTMLElement | null;
-      if (btn && btn.getAttribute("data-selected") !== "true") {
-        btn.remove();
-      }
-    });
-  }
-}
-
-// -- Refresh button states --
-
-function refreshButtonStates() {
-  const allButtons = document.querySelectorAll<HTMLElement>(`[${BTN_ATTR}]`);
-  for (const btn of allButtons) {
-    const name = btn.getAttribute("data-mp-name") || "";
-    const set = btn.getAttribute("data-mp-set") || undefined;
-    const num = btn.getAttribute("data-mp-number") || undefined;
-    const selected = isCardInList(name, set, num);
-    setButtonState(btn, selected);
-
-    // Only hover-managed grid tiles may lose their button; a detail page's
-    // button must survive or there is no way left to add the card.
-    const container = btn.closest(`[${PROCESSED_ATTR}]`) as HTMLElement | null;
-    if (container?.hasAttribute(HOVER_ATTR) && !selected && !container.matches(":hover")) {
-      btn.remove();
-    }
-  }
-
-  const allProcessed = document.querySelectorAll<HTMLElement>(`[${PROCESSED_ATTR}]`);
-  for (const el of allProcessed) {
-    if (el.querySelector(`[${BTN_ATTR}]`)) continue;
-    const name = el.getAttribute("data-mp-name");
-    const set = el.getAttribute("data-mp-set") || undefined;
-    const num = el.getAttribute("data-mp-number") || undefined;
-    if (!name) continue;
-    if (el.hasAttribute(HOVER_ATTR) && !isCardInList(name, set, num)) continue;
-    el.appendChild(createToggleButton(name, set, num));
-  }
-}
-
-// -- Main --
-
-let lastProcessedPath = "";
 
 function processPage() {
-  const path = window.location.pathname;
-
-  // SvelteKit SPA: if the URL changed, clear processed markers so we re-process
-  if (path !== lastProcessedPath) {
-    const oldProcessed = document.querySelectorAll(`[${PROCESSED_ATTR}]`);
-    for (const el of oldProcessed) {
-      el.removeAttribute(PROCESSED_ATTR);
-      const btn = el.querySelector(`[${BTN_ATTR}]`);
-      if (btn) btn.remove();
-    }
-    lastProcessedPath = path;
-  }
-
-  if (path.match(/^\/card\/[^/]+\/[^/]+\//)) {
-    processCardPage();
-  }
-  // Always run search results processing (card detail pages may have related printings)
-  processSearchResults();
+  if (/^\/card\/[^/]+\/[^/]+/.test(window.location.pathname)) processCardPage();
+  processTiles();
 }
 
 // -- Auto-paste mass entry on /add-deck page --
@@ -348,25 +140,20 @@ function tryPasteMassEntry() {
 }
 
 initOverlay();
-processPage();
 tryPasteMassEntry();
-
-onCardsUpdated(refreshButtonStates);
 
 let massEntryPasted = false;
 
-const observer = new MutationObserver(() => {
+function scan() {
   processPage();
   if (!massEntryPasted && window.location.pathname.startsWith("/add-deck")) {
-    const textarea = document.querySelector<HTMLTextAreaElement>("textarea");
-    if (textarea) {
+    if (document.querySelector("textarea")) {
       massEntryPasted = true;
       tryPasteMassEntry();
     }
   }
-});
+}
 
-observer.observe(document.body, {
-  childList: true,
-  subtree: true,
-});
+// Mana Pool is a SvelteKit app; wait for it to take over its server-rendered
+// markup before adding anything to it.
+watchPage(scan, { ready: pageLoaded().then(() => wait(300)) });

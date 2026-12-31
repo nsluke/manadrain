@@ -23,11 +23,13 @@
   "content_scripts": [
     {
       "matches": ["*://*.scryfall.com/*"],
+      "css": ["content-scripts/page.css"],
       "js": ["content-scripts/scryfall.js"],
       "run_at": "document_idle"
     },
     {
       "matches": ["*://*.edhrec.com/*"],
+      "css": ["content-scripts/page.css"],
       "js": ["content-scripts/edhrec.js"],
       "run_at": "document_idle"
     },
@@ -39,11 +41,13 @@
     },
     {
       "matches": ["*://*.botbox.dev/*"],
+      "css": ["content-scripts/page.css"],
       "js": ["content-scripts/botbox.js"],
       "run_at": "document_idle"
     },
     {
       "matches": ["*://*.manapool.com/*"],
+      "css": ["content-scripts/page.css"],
       "js": ["content-scripts/manapool.js"],
       "run_at": "document_idle"
     }

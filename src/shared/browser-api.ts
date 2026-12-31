@@ -98,6 +98,39 @@ export function queryTabs(queryInfo: chrome.tabs.QueryInfo): Promise<chrome.tabs
   }
 }
 
+/**
+ * Open a URL in a new tab. Resolves to whether the tab was created, so a caller
+ * that cannot reach the background can fall back to `window.open`.
+ */
+export function createTab(url: string): Promise<boolean> {
+  try {
+    const result = api.tabs.create({ url }) as unknown;
+    if (result && typeof (result as Promise<unknown>).then === "function") {
+      return (result as Promise<unknown>).then(
+        () => true,
+        () => false,
+      );
+    }
+    // Callback-style namespace: the call above already opened the tab.
+    return Promise.resolve(true);
+  } catch {
+    return Promise.resolve(false);
+  }
+}
+
+/**
+ * Whether this script can still reach the extension. After the extension is
+ * updated or reloaded, content scripts already running in open tabs are
+ * orphaned: every message they send fails, silently, until the tab is reloaded.
+ */
+export function isExtensionAlive(): boolean {
+  try {
+    return typeof runtime?.id === "string" && runtime.id.length > 0;
+  } catch {
+    return false;
+  }
+}
+
 /** Read keys from local storage, promise-style, on both browsers. */
 export function storageGet(keys: string | string[]): Promise<Record<string, unknown>> {
   try {

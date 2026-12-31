@@ -14,6 +14,8 @@ export interface CardEntry {
   priceStale?: boolean;
   /** When the stored price was last fetched, so failed lookups can be retried. */
   pricedAt?: number;
+  /** Direct Scryfall CDN URL of the card's front face, resolved alongside the price. */
+  imageUrl?: string;
 }
 
 export interface StorageData {
@@ -31,14 +33,26 @@ export type MessageType =
   | { type: "CLEAR_CARDS" }
   | { type: "CARDS_UPDATED"; cards: CardEntry[] }
   | { type: "SET_OVERLAY_EXPANDED"; expanded: boolean }
-  | { type: "UPDATE_BADGE"; count: number }
-  | { type: "REFRESH_PRICES" };
+  | { type: "REFRESH_PRICES" }
+  | { type: "OPEN_TAB"; url: string };
 
 export function makeCardId(name: string, set?: string, collectorNumber?: string): string {
   const parts = [name.toLowerCase().trim()];
   if (set) parts.push(set.toLowerCase());
   if (collectorNumber) parts.push(collectorNumber);
   return parts.join("__");
+}
+
+/**
+ * The "SET #123 · site" line under a card name. Cards added by name alone
+ * (EDHREC, text lists) have no printing, and joining the parts unconditionally
+ * left those rows starting with a stray "· ".
+ */
+export function describePrinting(card: Pick<CardEntry, "set" | "collectorNumber" | "addedFrom">): string {
+  const printing = [card.set ? card.set.toUpperCase() : "", card.collectorNumber ? `#${card.collectorNumber}` : ""]
+    .filter(Boolean)
+    .join(" ");
+  return [printing, card.addedFrom].filter(Boolean).join(" · ");
 }
 
 /**

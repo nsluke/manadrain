@@ -49,18 +49,40 @@ interface ScryfallCard {
     usd_foil: string | null;
     usd_etched: string | null;
   };
+  image_uris?: { normal?: string };
+  /** Double-faced cards carry their art per face instead of at the top level. */
+  card_faces?: { image_uris?: { normal?: string } }[];
 }
 
 interface ScryfallLookup {
   id: string;
   scryfallPrice: number | null;
   scryfallFoilPrice: number | null;
+  imageUrl: string | null;
 }
 
 export interface PriceResult {
   price: number | null;
   available: boolean;
   foilOnly?: boolean;
+  /** Direct CDN URL of the card's front face, when Scryfall knows the card. */
+  imageUrl?: string;
+}
+
+/** Scryfall's image CDN. Anything else in an API response is not trusted. */
+const SCRYFALL_IMAGE_ORIGIN = "https://cards.scryfall.io/";
+
+/**
+ * The front-face image for a card, as a direct CDN URL.
+ *
+ * Resolved here, once, rather than letting each page ask
+ * `api.scryfall.com/...?format=image` on hover: that URL is a redirect through
+ * the API host, which Mana Pool's own content-security policy does not allow
+ * images from, so the preview was simply blocked on that site.
+ */
+function extractImageUrl(card: ScryfallCard): string | null {
+  const url = card.image_uris?.normal ?? card.card_faces?.[0]?.image_uris?.normal;
+  return typeof url === "string" && url.startsWith(SCRYFALL_IMAGE_ORIGIN) ? url : null;
 }
 
 // Cache scryfall lookups (name/set/number -> id + scryfall prices)
@@ -135,6 +157,7 @@ async function getScryfallData(
       id: card.id,
       scryfallPrice: extractScryfallPrice(card.prices, false),
       scryfallFoilPrice: extractScryfallPrice(card.prices, true),
+      imageUrl: extractImageUrl(card),
     };
     scryfallCache.set(cacheKey, { value: result, fetchedAt: Date.now() });
     return result;
@@ -313,6 +336,7 @@ export async function fetchCardPrices(
           price: cachedPrice.price,
           available: cachedPrice.available,
           foilOnly: cachedPrice.foilOnly,
+          imageUrl: cachedPrice.imageUrl,
         });
         continue;
       }
@@ -364,6 +388,7 @@ export async function fetchCardPrices(
       }
 
       const result: PriceResult = { price, available, foilOnly };
+      if (scryfall.imageUrl) result.imageUrl = scryfall.imageUrl;
       results.set(cardId, result);
       const priceCacheKey = `${scryfall.id}:${isFoil ? "foil" : "nonfoil"}`;
       priceCache.set(priceCacheKey, { ...result, fetchedAt: Date.now() });

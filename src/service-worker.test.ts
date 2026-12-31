@@ -128,4 +128,129 @@ describe.each(BROWSER_SHAPES)("service worker message routing on %s", (shape) =>
     expect(res.cards).toHaveLength(1);
     expect(res.cards[0].quantity).toBe(8);
   });
+
+  it("OPEN_TAB opens TCGplayer links and nothing else", async () => {
+    const send = await bootWorker();
+    const ok: any = await send({ type: "OPEN_TAB", url: "https://partner.tcgplayer.com/c/1/2/3?u=x" });
+    expect(ok.opened).toBe(true);
+    expect(env.openedTabs).toEqual(["https://partner.tcgplayer.com/c/1/2/3?u=x"]);
+
+    // A content script runs inside pages it does not control; the background
+    // must not become a way to open arbitrary URLs.
+    for (const url of ["https://evil.example/", "javascript:alert(1)", "chrome://settings", undefined, 42]) {
+      const res: any = await send({ type: "OPEN_TAB", url });
+      expect(res.opened).toBe(false);
+    }
+    expect(env.openedTabs).toHaveLength(1);
+  });
+
+  it("sets the toolbar badge to the total quantity, in the panel's colours", async () => {
+    const send = await bootWorker();
+    await send({ type: "ADD_CARD", card: CARD });
+    await send({ type: "ADD_CARD", card: CARD });
+    expect(env.badge.text).toEqual({ text: "2" });
+    expect(env.badge.backgroundColor).toEqual({ color: "#c0392b" });
+    expect(env.badge.textColor).toEqual({ color: "#ffffff" });
+
+    await send({ type: "CLEAR_CARDS" });
+    expect(env.badge.text).toEqual({ text: "" });
+  });
+});
+
+describe.each(BROWSER_SHAPES)("service worker pricing on %s", (shape) => {
+  const SCRY = {
+    id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+    prices: { usd: "1.50", usd_foil: "4.00", usd_etched: null },
+    image_uris: { normal: "https://cards.scryfall.io/normal/front/a/a/aaaaaaaa.jpg?1" },
+  };
+
+  /** Scryfall resolves every card; Mana Pool is down. Counts lookups. */
+  function stubPricing() {
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        calls.push(url);
+        if (url.includes("api.scryfall.com")) return { ok: true, status: 200, json: async () => SCRY };
+        return { ok: false, status: 503, json: async () => ({}) };
+      }),
+    );
+    return calls;
+  }
+
+  async function boot() {
+    await import("./service-worker");
+    env.useListenerAsBackground(0);
+    const { sendMessage } = await import("./shared/browser-api");
+    return sendMessage;
+  }
+
+  const stored = () => (env.store.manaPoolShoppingList as any).cards as any[];
+
+  beforeEach(() => {
+    env = installFakeExtensionApi(shape);
+  });
+
+  it("prices a new card and records a direct image URL for it", async () => {
+    stubPricing();
+    const send = await boot();
+    await send({ type: "ADD_CARD", card: CARD });
+    await vi.waitFor(() => expect(stored()[0].manaPoolPrice).toBe(1.5), { timeout: 3000 });
+    expect(stored()[0].imageUrl).toBe("https://cards.scryfall.io/normal/front/a/a/aaaaaaaa.jpg?1");
+    expect(typeof stored()[0].pricedAt).toBe("number");
+  });
+
+  it("retries a card left unpriced the next time the list is requested", async () => {
+    // A lookup the worker never finished used to sit on "loading price…" until
+    // some unrelated add happened to trigger a refresh.
+    env.store.manaPoolShoppingList = {
+      cards: [{ id: "sol ring__c21__263", name: "Sol Ring", set: "c21", collectorNumber: "263", quantity: 1, addedFrom: "t", addedAt: 1 }],
+      overlayExpanded: false,
+    };
+    stubPricing();
+    const send = await boot();
+    await send({ type: "GET_CARDS" });
+    await vi.waitFor(() => expect(stored()[0].manaPoolPrice).toBe(1.5), { timeout: 3000 });
+  });
+
+  it("does not look up cards that already have a fresh price", async () => {
+    env.store.manaPoolShoppingList = {
+      cards: [{ id: "a", name: "A", quantity: 1, addedFrom: "t", addedAt: 1, manaPoolPrice: 2, manaPoolAvailable: true, pricedAt: Date.now() }],
+      overlayExpanded: false,
+    };
+    const calls = stubPricing();
+    const send = await boot();
+    await send({ type: "GET_CARDS" });
+    await new Promise((r) => setTimeout(r, 700));
+    expect(calls).toHaveLength(0);
+  });
+
+  it("refreshes a price that has gone a day without being checked", async () => {
+    env.store.manaPoolShoppingList = {
+      cards: [{ id: "a", name: "A", quantity: 1, addedFrom: "t", addedAt: 1, manaPoolPrice: 99, manaPoolAvailable: true, pricedAt: Date.now() - 25 * 60 * 60 * 1000 }],
+      overlayExpanded: false,
+    };
+    stubPricing();
+    const send = await boot();
+    await send({ type: "GET_CARDS" });
+    await vi.waitFor(() => expect(stored()[0].manaPoolPrice).toBe(1.5), { timeout: 3000 });
+  });
+
+  it("prices a long list in batches, saving each as it lands", async () => {
+    const cards = Array.from({ length: 23 }, (_, i) => ({
+      id: `card ${i}`, name: `Card ${i}`, quantity: 1, addedFrom: "t", addedAt: i,
+    }));
+    env.store.manaPoolShoppingList = { cards, overlayExpanded: false };
+    stubPricing();
+    const broadcasts: number[] = [];
+    const send = await boot();
+    env.listeners.push((msg) => {
+      if (msg?.type === "CARDS_UPDATED") broadcasts.push(msg.cards.filter((c: any) => c.manaPoolPrice != null).length);
+    });
+    await send({ type: "GET_CARDS" });
+    await vi.waitFor(() => expect(stored().every((c) => c.manaPoolPrice === 1.5)).toBe(true), { timeout: 8000 });
+    // The first twenty were written and announced before the last three were fetched.
+    expect(broadcasts).toContain(20);
+    expect(broadcasts[broadcasts.length - 1]).toBe(23);
+  }, 12_000);
 });

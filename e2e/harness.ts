@@ -1,4 +1,5 @@
 import { chromium, type BrowserContext, type Page, type Worker } from "playwright";
+import { PIXEL } from "../src/test-support/site-fixtures";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -15,6 +16,12 @@ export interface ExtensionFixture {
   readStorage(): Promise<any>;
   /** URLs that escaped the fixtures and tried to reach the real network. */
   escapedRequests: string[];
+  /**
+   * Stop the extension opening real tabs and record what it tried to open
+   * instead. Covers `tabs.create` from the service worker and, when given,
+   * from an extension page such as the popup. Returns a reader for the URLs.
+   */
+  captureOpenedTabs(extensionPage?: Page): Promise<() => Promise<string[]>>;
   close(): Promise<void>;
 }
 
@@ -34,6 +41,12 @@ export async function launchExtension(): Promise<ExtensionFixture> {
     args: [
       `--disable-extensions-except=${EXTENSION_DIR}`,
       `--load-extension=${EXTENSION_DIR}`,
+      // No hostname resolves. Fixtures are fulfilled before DNS is consulted,
+      // so they are unaffected; anything Playwright's routing cannot see —
+      // requests made by the extension's service worker, and the first
+      // navigation of a tab the extension opens itself — fails here instead
+      // of quietly reaching the real internet.
+      "--host-resolver-rules=MAP * ~NOTFOUND",
     ],
   });
 
@@ -57,6 +70,12 @@ export async function launchExtension(): Promise<ExtensionFixture> {
     r.fulfill({ status: 503, contentType: "application/json", body: "{}" }),
   );
 
+  // Card art hosts the real-site fixtures point at.
+  const pixel = Buffer.from(PIXEL.split(",")[1], "base64");
+  for (const host of ["card-images.edhrec.com", "images.manapool.com", "cards.scryfall.io"]) {
+    await context.route(`https://${host}/**`, (r) => r.fulfill({ contentType: "image/gif", body: pixel }));
+  }
+
   const worker =
     context.serviceWorkers()[0] ?? (await context.waitForEvent("serviceworker", { timeout: 20_000 }));
   const extensionId = new URL(worker.url()).host;
@@ -66,6 +85,24 @@ export async function launchExtension(): Promise<ExtensionFixture> {
     worker,
     extensionId,
     escapedRequests,
+    async captureOpenedTabs(extensionPage) {
+      // Runs inside the extension: swap tabs.create for a recorder.
+      const install = () => {
+        const g = globalThis as any;
+        g.__openedTabs = [];
+        chrome.tabs.create = ((options: { url?: string }) => {
+          g.__openedTabs.push(options.url);
+          return Promise.resolve({ id: -1 });
+        }) as any;
+      };
+      const read = () => (globalThis as any).__openedTabs as string[];
+      await worker.evaluate(install);
+      if (extensionPage) await extensionPage.evaluate(install);
+      return async () => [
+        ...(await worker.evaluate(read)),
+        ...(extensionPage ? await extensionPage.evaluate(read) : []),
+      ];
+    },
     async openSite(url, html) {
       const origin = new URL(url).origin;
       const pattern = `${origin}/**`;
@@ -97,41 +134,8 @@ export async function launchExtension(): Promise<ExtensionFixture> {
   };
 }
 
-/** 1x1 transparent GIF, so fixtures never make a network request for art. */
-export const PIXEL = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
-
-export function scryfallDetailPage(name = "Sol Ring"): string {
-  return `<!doctype html><html><head><title>${name} · Commander 2021 (C21) #263 · Scryfall</title></head>
-  <body><h1>${name}</h1>
-    <div class="card-image-front"><img src="${PIXEL}" alt="${name}"></div>
-  </body></html>`;
-}
-
-export function scryfallSearchPage(): string {
-  return `<!doctype html><html><head><title>Search · Scryfall</title></head><body>
-    <div class="card-grid-item"><a href="/card/c21/263/sol-ring"><img src="${PIXEL}" alt="Sol Ring"></a></div>
-    <div class="card-grid-item"><a href="/card/lea/161/black-lotus"><img src="${PIXEL}" alt="Black Lotus"></a></div>
-  </body></html>`;
-}
-
-export function edhrecPage(): string {
-  return `<!doctype html><html><head><title>EDHREC</title></head><body>
-    <div class="Card_container__x"><a href="/cards/sol-ring"><img src="${PIXEL}" alt="Sol Ring"></a></div>
-    <div class="Card_container__x"><a href="/cards/mana-crypt"><img src="${PIXEL}" alt="Mana Crypt"></a></div>
-  </body></html>`;
-}
-
-export function manapoolBrowsePage(): string {
-  return `<!doctype html><html><head><title>Browse · Mana Pool</title></head><body>
-    <li class="tile"><a href="/card/c21/263/sol-ring"><img src="${PIXEL}" alt="Sol Ring - Commander 2021 - Nonfoil"></a></li>
-  </body></html>`;
-}
-
-export function botboxPage(): string {
-  return `<!doctype html><html><head><title>BotBox</title></head><body>
-    <div id="packarea">
-      <div class="card" data-mp-name="Sol Ring" data-mp-set="c21" data-mp-number="263"><img src="${PIXEL}" alt="card"></div>
-      <div class="card" data-mp-name="Mana Crypt" data-mp-set="c21" data-mp-number="264"><img src="${PIXEL}" alt="card"></div>
-    </div>
-  </body></html>`;
-}
+/**
+ * Site fixtures live with the unit tests' so both suites exercise the same,
+ * real-site-shaped markup.
+ */
+export * from "../src/test-support/site-fixtures";

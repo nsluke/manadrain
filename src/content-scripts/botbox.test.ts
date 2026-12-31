@@ -1,132 +1,96 @@
 // @vitest-environment happy-dom
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { installFakeExtensionApi, type FakeEnv } from "../test-support/fake-extension-api";
-import { resetDom } from "../test-support/dom";
+import { resetDom, settle, drainScans } from "../test-support/dom";
+import { BTN, buttons, entry, identities, loadContentScript, setUrl } from "../test-support/content-script";
+import { bodyOf, botboxPage, botboxSlot, BB_THREE_TREE_CITY, BB_SWAMP } from "../test-support/site-fixtures";
+import type { CardEntry } from "../shared/types";
 
-const BTN = "[data-mana-pool-btn]";
 let env: FakeEnv;
 
-async function loadScript() {
-  env.setBackgroundHandler((msg, _s, respond) => {
-    if (msg.type === "GET_CARDS") {
-      respond({ cards: [], overlayExpanded: false });
-      return true;
-    }
-    respond({ cards: [] });
-    return true;
-  });
-  await import("./botbox");
-  await new Promise((r) => setTimeout(r, 0));
-}
-
-/** Stand in for the MAIN-world bridge stamping card data onto a slot. */
-function stamp(el: Element, name: string, set = "blb", number = "1") {
-  el.setAttribute("data-mp-name", name);
-  el.setAttribute("data-mp-set", set);
-  el.setAttribute("data-mp-number", number);
-}
-
-/** Simulate the host app re-rendering a slot with a different card. */
-async function rerenderSlot(el: Element, name: string) {
-  el.querySelector(BTN)?.remove();
-  stamp(el, name);
-  document.body.appendChild(document.createComment("pack tick"));
-  await new Promise((r) => setTimeout(r, 80));
-}
+const load = (cards: CardEntry[] = []) => loadContentScript(env, () => import("./botbox"), cards);
 
 beforeEach(() => {
   resetDom();
-  (window as any).happyDOM.setURL("https://botbox.dev/");
+  setUrl("https://botbox.dev/");
   env = installFakeExtensionApi("chrome");
-  vi.useRealTimers();
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await drainScans();
   env.restore();
   vi.resetModules();
 });
 
 describe("botbox pack slots", () => {
   beforeEach(() => {
-    document.body.innerHTML = `<div id="packarea"><div class="card"></div><div class="card"></div></div>`;
-    document.querySelectorAll(".card").forEach((el, i) => stamp(el, i === 0 ? "Sol Ring" : "Mana Crypt", "blb", String(i + 1)));
+    document.body.innerHTML = bodyOf(botboxPage([BB_THREE_TREE_CITY, BB_SWAMP]));
   });
 
-  it("adds a button to every card slot", async () => {
-    await loadScript();
-    expect(document.querySelectorAll(BTN)).toHaveLength(2);
+  it("gives every slot a button for the card the slot itself describes", async () => {
+    await load();
+    expect(identities()).toEqual(["Three Tree City|blb|340", "Swamp|blb|270"]);
   });
 
-  it("adds the card stamped on the clicked slot", async () => {
-    await loadScript();
+  it("keeps clear of BotBox's own info link in the top-right corner", async () => {
+    await load();
+    expect(buttons().every((b) => b.getAttribute("data-mp-corner") === "top-left")).toBe(true);
+  });
+
+  it("adds the slot's card with its printing", async () => {
+    await load();
     env.sent.length = 0;
-    (document.querySelectorAll(BTN)[1] as HTMLElement).click();
-    const add = env.sent.find((m) => m.type === "ADD_CARD");
-    expect(add?.card).toMatchObject({ name: "Mana Crypt", set: "blb", collectorNumber: "2" });
-    expect(add?.card.addedFrom).toBe("botbox.dev");
+    buttons()[0].click();
+    expect(env.sent).toContainEqual({
+      type: "ADD_CARD",
+      card: { name: "Three Tree City", set: "blb", collectorNumber: "340", addedFrom: "botbox.dev" },
+    });
+    expect(buttons()[0].textContent).toBe("✓");
   });
 
-  it("shows a checkmark on the clicked slot", async () => {
-    await loadScript();
-    const btn = document.querySelectorAll(BTN)[0] as HTMLElement;
-    btn.click();
-    expect(btn.textContent).toBe("✓");
+  it("shows which pulls are already in the list, and removes on a second click", async () => {
+    await load([entry({ id: "swamp__blb__270", name: "Swamp", set: "blb", collectorNumber: "270" })]);
+    expect(buttons().map((b) => b.textContent)).toEqual(["+", "✓"]);
+    env.sent.length = 0;
+    buttons()[1].click();
+    expect(env.sent).toContainEqual({ type: "REMOVE_CARD", id: "swamp__blb__270" });
   });
 
-  it("does NOT carry the checkmark to a different card in the same slot", async () => {
-    // Regression: the checkmark was keyed by grid index, so opening a new pack
-    // showed a stale ✓ on whatever card next occupied that position.
-    await loadScript();
-    const slot = document.querySelectorAll(".card")[0];
-    (slot.querySelector(BTN) as HTMLElement).click();
-    expect(slot.querySelector(BTN)!.textContent).toBe("✓");
+  it("does not carry a checkmark over to the next pack's card in the same slot", async () => {
+    await load([entry({ id: "three tree city__blb__340", name: "Three Tree City", set: "blb", collectorNumber: "340" })]);
+    expect(buttons()[0].textContent).toBe("✓");
 
-    await rerenderSlot(slot, "Black Lotus");
+    // Opening a new pack replaces the contents of the pack area.
+    document.getElementById("pack")!.innerHTML = botboxSlot({ name: "Plains", set: "blb", number: "263" });
+    await settle();
 
-    const fresh = slot.querySelector(BTN) as HTMLElement;
-    expect(fresh).toBeTruthy();
-    expect(fresh.textContent).toBe("+");
+    expect(identities()).toEqual(["Plains|blb|263"]);
+    expect(buttons()[0].textContent).toBe("+");
   });
 
-  it("does restore the checkmark when the SAME card is re-rendered", async () => {
-    await loadScript();
-    const slot = document.querySelectorAll(".card")[0];
-    (slot.querySelector(BTN) as HTMLElement).click();
-
-    await rerenderSlot(slot, "Sol Ring");
-
-    expect((slot.querySelector(BTN) as HTMLElement).textContent).toBe("✓");
-  });
-
-  it("clears the checkmark on its own after the display window", async () => {
-    await loadScript();
-    const slot = document.querySelectorAll(".card")[0];
-    const btn = slot.querySelector(BTN) as HTMLElement;
-    btn.click();
-    expect(btn.textContent).toBe("✓");
-    await vi.waitFor(() => expect(btn.textContent).toBe("+"), { timeout: 3000 });
+  it("marks every copy of a duplicated pull", async () => {
+    document.getElementById("pack")!.innerHTML = botboxSlot(BB_SWAMP) + botboxSlot(BB_SWAMP);
+    await load([entry({ id: "swamp__blb__270", name: "Swamp", set: "blb", collectorNumber: "270" })]);
+    expect(buttons().map((b) => b.textContent)).toEqual(["✓", "✓"]);
   });
 });
 
-describe("botbox before the bridge has stamped data", () => {
-  it("still attaches a button but adds nothing when clicked", async () => {
-    document.body.innerHTML = `<div id="packarea"><div class="card"></div></div>`;
-    await loadScript();
-
-    const btn = document.querySelector(BTN) as HTMLElement;
-    expect(btn).toBeTruthy();
-    env.sent.length = 0;
-    btn.click();
-    expect(env.sent.some((m) => m.type === "ADD_CARD")).toBe(false);
+describe("botbox slots that do not describe themselves", () => {
+  it("falls back to what the page-context bridge stamped on the slot", async () => {
+    document.body.innerHTML = `<div id="pack"><div class="card" data-mp-name="Sol Ring" data-mp-set="C21" data-mp-number="263"><img src=""></div></div>`;
+    await load();
+    expect(identities()).toEqual(["Sol Ring|c21|263"]);
   });
 
-  it("does not share one checkmark key across unstamped slots", async () => {
-    document.body.innerHTML = `<div id="packarea"><div class="card"></div><div class="card"></div></div>`;
-    await loadScript();
+  it("adds no button to a slot it cannot identify, then picks it up once it can", async () => {
+    // A button that adds nothing, or the wrong card, is worse than no button.
+    document.body.innerHTML = `<div id="pack"><div class="card"><img src=""></div></div>`;
+    await load();
+    expect(buttons()).toHaveLength(0);
 
-    const btns = document.querySelectorAll(BTN);
-    (btns[0] as HTMLElement).click();
-    // A shared "null" key would light up every unstamped slot at once.
-    expect((btns[1] as HTMLElement).textContent).toBe("+");
+    // The bridge only writes attributes onto the existing slot.
+    document.querySelector(".card")!.setAttribute("data-mp-name", "Sol Ring");
+    await settle();
+    expect(identities()).toEqual(["Sol Ring"]);
   });
 });

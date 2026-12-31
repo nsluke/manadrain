@@ -1,151 +1,184 @@
 // @vitest-environment happy-dom
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { installFakeExtensionApi, type FakeEnv } from "../test-support/fake-extension-api";
-import { resetDom } from "../test-support/dom";
+import { resetDom, settle, drainScans } from "../test-support/dom";
+import { BTN, buttons, entry, identities, loadContentScript, setUrl } from "../test-support/content-script";
+import {
+  bodyOf, manapoolBrowsePage, manapoolCardPage, manapoolTile, MP_SOL_RING, MP_SOL_RING_SLD,
+} from "../test-support/site-fixtures";
+import type { CardEntry } from "../shared/types";
 
-const BTN = "[data-mana-pool-btn]";
 let env: FakeEnv;
 
-function setUrl(path: string) {
-  (window as any).happyDOM.setURL(`https://manapool.com${path}`);
-}
-
-async function loadScript(cards: any[] = []) {
-  env.setBackgroundHandler((msg, _s, respond) => {
-    if (msg.type === "GET_CARDS") {
-      respond({ cards, overlayExpanded: false });
-      return true;
-    }
-    respond({ cards });
-    return true;
-  });
-  await import("./manapool");
-  await new Promise((r) => setTimeout(r, 0));
-}
-
-const GRID = `
-  <li class="tile">
-    <a href="/card/c21/263/sol-ring"><img src="a.jpg" alt="Sol Ring - Commander 2021 - Nonfoil"></a>
-  </li>`;
+/** The script waits for `load` plus a beat, so SvelteKit can hydrate first. */
+const load = (cards: CardEntry[] = []) => loadContentScript(env, () => import("./manapool"), cards, 500);
 
 beforeEach(() => {
   resetDom();
   env = installFakeExtensionApi("chrome");
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await drainScans();
   env.restore();
   vi.resetModules();
 });
 
-describe("mana pool detail page", () => {
+describe("mana pool browse grid", () => {
   beforeEach(() => {
-    setUrl("/card/c21/263/sol-ring");
-    document.body.innerHTML = `
-      <h1>Sol Ring</h1>
-      <div class="image-container"><img src="https://images.manapool.com/products/mtg/cards/normal/x.jpg" alt="Sol Ring - C21"></div>`;
+    setUrl("https://manapool.com/cards?q=sol+ring");
+    document.body.innerHTML = bodyOf(manapoolBrowsePage([MP_SOL_RING, MP_SOL_RING_SLD]));
   });
 
-  it("adds a button and stamps identity on the container", async () => {
-    await loadScript();
-    const container = document.querySelector(".image-container") as HTMLElement;
-    expect(container.querySelector(BTN)).toBeTruthy();
-    expect(container.getAttribute("data-mp-set")).toBe("c21");
+  it("gives every tile a button for its own printing", async () => {
+    // Regression: the tile's link no longer wraps its image (it is an empty
+    // overlay), so looking for `a > img` found nothing and browse pages had
+    // no buttons at all.
+    await load();
+    expect(identities()).toEqual(["Sol Ring|c21|263", "Sol Ring|sld|1494★"]);
+  });
+
+  it("puts the button inside the image frame, above the site's click-through link", async () => {
+    await load();
+    for (const tile of document.querySelectorAll("li")) {
+      const btn = tile.querySelector(`[role="document"] > ${BTN}`) as HTMLElement;
+      expect(btn).toBeTruthy();
+      // The frame holds a z-30 link and a z-50 sheen; the button must clear both.
+      expect(Number(btn.style.getPropertyValue("z-index"))).toBeGreaterThan(50);
+    }
+  });
+
+  it("reveals the button on hover of the whole tile", async () => {
+    // The pointer is never over the image itself: Mana Pool's link covers it.
+    await load();
+    const tiles = document.querySelectorAll("article");
+    expect(tiles).toHaveLength(2);
+    for (const tile of tiles) {
+      expect(tile.getAttribute("data-mana-pool-scope")).toBe("true");
+    }
+  });
+
+  it("adds the tile's printing without following its link", async () => {
+    await load();
+    env.sent.length = 0;
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+    buttons()[1].dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(true);
+    expect(env.sent).toContainEqual({
+      type: "ADD_CARD",
+      card: { name: "Sol Ring", set: "sld", collectorNumber: "1494★", addedFrom: "manapool.com" },
+    });
+  });
+
+  it("marks only the printing that is in the list", async () => {
+    await load([entry()]);
+    expect(buttons().map((b) => b.textContent)).toEqual(["✓", "+"]);
+  });
+
+  it("adds the real card, not the name a special printing is sold under", async () => {
+    // "Vivi's Thunder Magic" is a Lightning Bolt; no store search finds the former.
+    document.body.innerHTML = bodyOf(
+      manapoolBrowsePage([{ name: "Lightning Bolt", setName: "Secret Lair Drop", set: "sld", number: "1871" }]),
+    );
+    document.querySelector("h3")!.textContent = "Vivi's Thunder Magic (Lightning Bolt)";
+    await load();
+    expect(identities()).toEqual(["Lightning Bolt|sld|1871"]);
+  });
+
+  it("falls back to the image alt text when a tile has no heading", async () => {
+    document.querySelectorAll("h3").forEach((h) => h.remove());
+    await load();
+    expect(identities()[1]).toBe("Sol Ring|sld|1494★");
+  });
+});
+
+describe("mana pool card page", () => {
+  beforeEach(() => {
+    setUrl("https://manapool.com/card/c21/263/sol-ring");
+    document.body.innerHTML = bodyOf(manapoolCardPage(MP_SOL_RING, [MP_SOL_RING_SLD]));
+    document.title = "Sol Ring (C21 #263) from $1.37 – MTG Card Prices | Mana Pool";
+  });
+
+  it("names the card from the page heading, not the whole page title", async () => {
+    // Regression: the title format changed and the entire title — "Sol Ring
+    // (C21 #263) from $1.37 – MTG Card Prices | Mana Pool" — was being added
+    // to the list as the card's name.
+    await load();
+    const main = document.querySelector(`#main-image ${BTN}`) as HTMLElement;
+    expect(main.getAttribute("data-mp-name")).toBe("Sol Ring");
+    expect(main.getAttribute("data-mp-set")).toBe("c21");
+    expect(main.getAttribute("data-mp-number")).toBe("263");
+    expect(main.getAttribute("data-mp-always")).toBe("true");
+  });
+
+  it("derives the name from the title when the page has no heading", async () => {
+    document.querySelector("h1")!.remove();
+    await load();
+    expect(document.querySelector(`#main-image ${BTN}`)!.getAttribute("data-mp-name")).toBe("Sol Ring");
+  });
+
+  it("gives other printings on the page their own identity", async () => {
+    // Regression: every image on the page was treated as this page's card, so
+    // all fifty "more printings" tiles added C21 #263.
+    await load();
+    const other = document.querySelector(`#printings ${BTN}`) as HTMLElement;
+    expect(other.getAttribute("data-mp-set")).toBe("sld");
+    expect(other.getAttribute("data-mp-number")).toBe("1494★");
+    expect(other.hasAttribute("data-mp-always")).toBe(false);
+  });
+
+  it("skips the small thumbnail", async () => {
+    await load();
+    expect(document.querySelector(`#thumb ${BTN}`)).toBeNull();
+    expect(buttons()).toHaveLength(2);
   });
 
   it("keeps the button when an unrelated card update arrives", async () => {
-    await loadScript();
-    env.emitToListeners({ type: "CARDS_UPDATED", cards: [] });
-    await new Promise((r) => setTimeout(r, 0));
-    expect(document.querySelector(`.image-container ${BTN}`)).toBeTruthy();
-  });
-
-  it("skips small thumbnail images", async () => {
-    document.body.innerHTML = `
-      <div class="image-container"><img src="https://images.manapool.com/products/mtg/cards/small/x.jpg"></div>`;
-    await loadScript();
-    expect(document.querySelector(BTN)).toBeNull();
+    await load();
+    env.emitToListeners({ type: "CARDS_UPDATED", cards: [entry({ id: "other", name: "Other" })] });
+    await settle();
+    expect(document.querySelector(`#main-image ${BTN}`)!.textContent).toBe("+");
   });
 });
 
-describe("mana pool SPA navigation", () => {
-  it("binds hover listeners only once per element across navigations", async () => {
-    // Regression: SvelteKit reuses DOM nodes. The path-change reset cleared
-    // PROCESSED_ATTR, so re-processing stacked a fresh mouseenter/mouseleave
-    // pair on the same element on every navigation.
-    setUrl("/browse");
-    document.body.innerHTML = GRID;
+describe("mana pool in-app navigation", () => {
+  it("re-points a reused tile at its new card instead of stacking buttons", async () => {
+    // SvelteKit keeps DOM nodes across navigations and swaps their contents.
+    setUrl("https://manapool.com/cards?q=sol+ring");
+    document.body.innerHTML = bodyOf(manapoolBrowsePage([MP_SOL_RING]));
+    await load();
+    expect(identities()).toEqual(["Sol Ring|c21|263"]);
 
-    const tile = document.querySelector("li.tile") as HTMLElement;
-    let mouseenterBindings = 0;
-    const realAdd = tile.addEventListener.bind(tile);
-    tile.addEventListener = ((type: string, fn: any, opts: any) => {
-      if (type === "mouseenter") mouseenterBindings++;
-      return realAdd(type, fn, opts);
-    }) as any;
+    const tile = document.querySelector("li")!;
+    for (const link of tile.querySelectorAll("a")) link.setAttribute("href", "/card/lea/232/black-lotus");
+    // Svelte updates text in place, which adds and removes no nodes.
+    tile.querySelector("h3")!.firstChild!.nodeValue = "Black Lotus";
+    await settle();
 
-    await loadScript();
-    expect(mouseenterBindings).toBe(1);
-
-    // Ten SPA navigations back and forth over the same reused DOM node.
-    for (let i = 0; i < 10; i++) {
-      setUrl(i % 2 ? "/browse" : `/browse?page=${i}`);
-      document.body.appendChild(document.createComment("spa tick"));
-      await new Promise((r) => setTimeout(r, 0));
-    }
-
-    expect(mouseenterBindings).toBe(1);
-    expect(tile.getAttribute("data-mp-bound")).toBe("true");
+    expect(identities()).toEqual(["Black Lotus|lea|232"]);
+    env.sent.length = 0;
+    buttons()[0].click();
+    expect(env.sent.find((m) => m.type === "ADD_CARD")?.card.name).toBe("Black Lotus");
   });
 
-  it("still shows exactly one button on hover after navigations", async () => {
-    setUrl("/browse");
-    document.body.innerHTML = GRID;
-    await loadScript();
-
-    for (let i = 0; i < 5; i++) {
-      setUrl(`/browse?page=${i}`);
-      document.body.appendChild(document.createComment("tick"));
-      await new Promise((r) => setTimeout(r, 0));
-    }
-
-    const tile = document.querySelector("li.tile") as HTMLElement;
-    tile.dispatchEvent(new Event("mouseenter"));
-    expect(tile.querySelectorAll(BTN)).toHaveLength(1);
-  });
-});
-
-describe("mana pool browse grid", () => {
-  beforeEach(() => {
-    setUrl("/browse");
-    document.body.innerHTML = GRID;
-  });
-
-  it("derives the card name from the image alt text", async () => {
-    await loadScript();
-    const tile = document.querySelector("li.tile") as HTMLElement;
-    expect(tile.getAttribute("data-mp-name")).toBe("Sol Ring");
-    expect(tile.getAttribute("data-mp-hover")).toBe("true");
-  });
-
-  it("adds and removes the button on hover", async () => {
-    await loadScript();
-    const tile = document.querySelector("li.tile") as HTMLElement;
-    tile.dispatchEvent(new Event("mouseenter"));
-    expect(tile.querySelector(BTN)).toBeTruthy();
-    tile.dispatchEvent(new Event("mouseleave"));
-    expect(tile.querySelector(BTN)).toBeNull();
+  it("picks up tiles that arrive after the first scan", async () => {
+    setUrl("https://manapool.com/cards");
+    document.body.innerHTML = "<ul></ul>";
+    await load();
+    document.querySelector("ul")!.insertAdjacentHTML("beforeend", manapoolTile(MP_SOL_RING));
+    await settle();
+    expect(identities()).toEqual(["Sol Ring|c21|263"]);
   });
 });
 
 describe("mana pool mass-entry auto-paste", () => {
   it("pastes stored text into the textarea and clears it", async () => {
-    setUrl("/add-deck");
+    setUrl("https://manapool.com/add-deck");
     document.body.innerHTML = `<textarea></textarea>`;
     env.store.massEntryText = "1 Sol Ring";
     env.store.massEntryAt = Date.now();
 
-    await loadScript();
+    await load();
     await vi.waitFor(() => {
       expect((document.querySelector("textarea") as HTMLTextAreaElement).value).toBe("1 Sol Ring");
     });
@@ -153,13 +186,12 @@ describe("mana pool mass-entry auto-paste", () => {
   });
 
   it("ignores text older than the freshness window", async () => {
-    setUrl("/add-deck");
+    setUrl("https://manapool.com/add-deck");
     document.body.innerHTML = `<textarea></textarea>`;
     env.store.massEntryText = "1 Stale Card";
     env.store.massEntryAt = Date.now() - 60_000;
 
-    await loadScript();
-    await new Promise((r) => setTimeout(r, 10));
+    await load();
     expect((document.querySelector("textarea") as HTMLTextAreaElement).value).toBe("");
   });
 });

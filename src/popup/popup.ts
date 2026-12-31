@@ -1,7 +1,7 @@
-import { CardEntry, formatMassEntry, formatTcgPlayerEntry } from "../shared/types";
-import { tcgplayerMassEntryUrl } from "../shared/tcgplayer";
+import { CardEntry, formatMassEntry, formatTcgPlayerEntry, describePrinting } from "../shared/types";
+import { tcgplayerMassEntryLink, tcgplayerSearchUrl } from "../shared/tcgplayer";
 import { EXPORT_FORMATS } from "../shared/exportFormats";
-import { api, runtime, sendMessage } from "../shared/browser-api";
+import { runtime, sendMessage, createTab } from "../shared/browser-api";
 
 let cards: CardEntry[] = [];
 
@@ -23,10 +23,14 @@ const toast = required("toast");
 const exportBtn = required("btn-export");
 const exportMenu = required("export-menu");
 
-function showToast(msg: string) {
+type ToastKind = "success" | "info" | "error";
+let toastTimer: ReturnType<typeof setTimeout> | null = null;
+
+function showToast(msg: string, kind: ToastKind = "success", duration = 1800) {
   toast.textContent = msg;
-  toast.classList.add("show");
-  setTimeout(() => toast.classList.remove("show"), 1800);
+  toast.className = `toast ${kind} show`;
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toast.classList.remove("show"), duration);
 }
 
 function render() {
@@ -38,23 +42,16 @@ function render() {
   const priceStr = totalPrice > 0 ? ` | ~$${totalPrice.toFixed(2)}` : "";
   cardCount.textContent = `${totalQty} card${totalQty !== 1 ? "s" : ""}${priceStr}`;
 
-  if (cards.length === 0) {
-    emptyState.style.display = "block";
-    // Clear any card items but keep empty state
-    const items = cardList.querySelectorAll(".card-item");
-    items.forEach((i) => i.remove());
-    return;
-  }
+  // Keep the scroll position across re-renders: every +/- click rebuilds the
+  // rows, and jumping back to the top each time made long lists unusable.
+  const scrollTop = cardList.scrollTop;
+  cardList.querySelectorAll(".card-item").forEach((i) => i.remove());
 
-  emptyState.style.display = "none";
-
-  // Remove existing card items
-  const items = cardList.querySelectorAll(".card-item");
-  items.forEach((i) => i.remove());
-
+  emptyState.style.display = cards.length === 0 ? "block" : "none";
   for (const c of cards) {
     cardList.appendChild(buildCardRow(c));
   }
+  cardList.scrollTop = scrollTop;
 }
 
 /**
@@ -70,16 +67,18 @@ function buildCardRow(c: CardEntry): HTMLElement {
   const info = document.createElement("div");
   info.className = "card-info";
 
-  const name = document.createElement("div");
+  const name = document.createElement("a");
   name.className = "card-name";
+  name.href = tcgplayerSearchUrl(c.name);
+  name.target = "_blank";
+  name.rel = "noopener noreferrer";
+  name.title = `Find ${c.name} on TCGPlayer`;
   name.textContent = c.name;
   info.appendChild(name);
 
   const meta = document.createElement("div");
   meta.className = "card-meta";
-  const setPart = c.set ? c.set.toUpperCase() : "";
-  const numberPart = c.collectorNumber ? ` #${c.collectorNumber}` : "";
-  meta.textContent = `${setPart}${numberPart} · ${c.addedFrom}`;
+  meta.textContent = describePrinting(c);
   info.appendChild(meta);
 
   const price = document.createElement("div");
@@ -96,27 +95,57 @@ function buildCardRow(c: CardEntry): HTMLElement {
   info.appendChild(price);
   div.appendChild(info);
 
+  const foil = makeActionButton(
+    `foil-btn${c.foil ? " active" : ""}${c.foilOnly ? " foil-only" : ""}`,
+    "foil",
+    "Foil",
+    c.id,
+    c.foilOnly ? `${c.name} is only available in foil` : `Foil ${c.name}`,
+  );
+  foil.setAttribute("aria-pressed", String(!!c.foil));
+  div.appendChild(foil);
+
   const qty = document.createElement("div");
   qty.className = "qty-controls";
-  qty.appendChild(makeActionButton("qty-btn", "dec", "-", c.id));
+  qty.appendChild(makeActionButton("qty-btn", "dec", "\u2212", c.id, `One fewer ${c.name}`));
   const qtyValue = document.createElement("span");
   qtyValue.className = "qty-value";
   qtyValue.textContent = String(c.quantity);
   qty.appendChild(qtyValue);
-  qty.appendChild(makeActionButton("qty-btn", "inc", "+", c.id));
+  qty.appendChild(makeActionButton("qty-btn", "inc", "+", c.id, `One more ${c.name}`));
   div.appendChild(qty);
 
-  div.appendChild(makeActionButton("delete-btn", "delete", "×", c.id));
+  div.appendChild(makeActionButton("delete-btn", "delete", "\u00d7", c.id, `Remove ${c.name}`));
   return div;
 }
 
-function makeActionButton(className: string, action: string, label: string, id: string): HTMLButtonElement {
+function makeActionButton(className: string, action: string, label: string, id: string, description: string): HTMLButtonElement {
   const btn = document.createElement("button");
+  btn.type = "button";
   btn.className = className;
   btn.dataset.action = action;
   btn.dataset.id = id;
+  btn.title = description;
+  btn.setAttribute("aria-label", description);
   btn.textContent = label;
   return btn;
+}
+
+/** Counts list broadcasts received, so an answer can tell whether it has been overtaken. */
+let broadcastsSeen = 0;
+
+/**
+ * Send a mutation and render the list the background answers with, unless a
+ * broadcast (which is at least as new) arrived while it was in flight.
+ */
+function mutate(message: unknown) {
+  const sentAt = broadcastsSeen;
+  sendMessage<{ cards?: CardEntry[] }>(message).then((response) => {
+    if (response && Array.isArray(response.cards) && sentAt === broadcastsSeen) {
+      cards = response.cards;
+      render();
+    }
+  });
 }
 
 // Event delegation for card actions
@@ -130,36 +159,75 @@ cardList.addEventListener("click", (e) => {
 
   // Relative, not absolute — see storage.adjustQuantity.
   if (action === "inc") {
-    sendMessage({ type: "ADJUST_QUANTITY", id, delta: 1 });
+    mutate({ type: "ADJUST_QUANTITY", id, delta: 1 });
   } else if (action === "dec") {
-    sendMessage({ type: "ADJUST_QUANTITY", id, delta: -1 });
+    mutate({ type: "ADJUST_QUANTITY", id, delta: -1 });
+  } else if (action === "foil") {
+    const card = cards.find((c) => c.id === id);
+    if (card?.foilOnly) {
+      showToast(`${card.name} is only available in foil`, "info");
+      return;
+    }
+    mutate({ type: "TOGGLE_FOIL", id });
   } else if (action === "delete") {
-    sendMessage({ type: "REMOVE_CARD", id });
+    mutate({ type: "REMOVE_CARD", id });
   }
 });
 
-const tabs = api.tabs;
+/** Resolve after `promise` settles or `ms` elapses, whichever is first. */
+function settleWithin(promise: Promise<unknown>, ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => resolve();
+    setTimeout(done, ms);
+    promise.then(done, done);
+  });
+}
 
-document.getElementById("btn-tcgplayer")!.addEventListener("click", () => {
-  if (cards.length === 0) return;
-  const text = formatTcgPlayerEntry(cards);
-  navigator.clipboard.writeText(text)
-    .then(() => showToast("Card list copied — paste into TCGPlayer Mass Entry"))
-    .catch(() => showToast("Opened TCGPlayer Mass Entry"));
-  tabs.create({ url: tcgplayerMassEntryUrl() });
+function copyText(text: string): Promise<boolean> {
+  try {
+    return navigator.clipboard.writeText(text).then(
+      () => true,
+      () => false,
+    );
+  } catch {
+    return Promise.resolve(false);
+  }
+}
+
+required("btn-tcgplayer").addEventListener("click", async () => {
+  if (cards.length === 0) {
+    showToast("Your list is empty", "info");
+    return;
+  }
+  const link = tcgplayerMassEntryLink(cards);
+
+  // Opening a tab closes this popup, and a clipboard write still in flight
+  // dies with it — so finish the copy first.
+  let copied = false;
+  await settleWithin(copyText(formatTcgPlayerEntry(cards)).then((ok) => (copied = ok)), 500);
+
+  if (!link.prefilled) {
+    // Too long to travel in the link: the user has to paste it, so make sure
+    // they get to read that before the popup goes away.
+    if (copied) showToast("List copied. Paste it into TCGPlayer Mass Entry.", "success", 2500);
+    else showToast("Could not copy the list. Use Copy as Text.", "error", 2500);
+    await new Promise((r) => setTimeout(r, 1400));
+  }
+  createTab(link.url);
 });
 
-document.getElementById("btn-clear")!.addEventListener("click", () => {
+required("btn-clear").addEventListener("click", () => {
   if (cards.length === 0) return;
-  sendMessage({ type: "CLEAR_CARDS" });
+  mutate({ type: "CLEAR_CARDS" });
 });
 
-document.getElementById("btn-copy-text")!.addEventListener("click", () => {
-  if (cards.length === 0) return;
-  const text = formatMassEntry(cards);
-  navigator.clipboard.writeText(text)
-    .then(() => showToast("Copied to clipboard"))
-    .catch(() => showToast("Copy failed"));
+required("btn-copy-text").addEventListener("click", async () => {
+  if (cards.length === 0) {
+    showToast("Your list is empty", "info");
+    return;
+  }
+  if (await copyText(formatMassEntry(cards))) showToast("Copied to clipboard");
+  else showToast("Copy failed", "error");
 });
 
 function downloadText(filename: string, mimeType: string, content: string) {
@@ -169,33 +237,30 @@ function downloadText(filename: string, mimeType: string, content: string) {
   a.href = url;
   a.download = filename;
   // Firefox ignores clicks on anchors that are not in the document, and revoking
-  // the object URL in the same tick can cancel an in-flight download — so attach
-  // the anchor, click it, and revoke on the next turn of the event loop.
+  // the object URL too early can cancel an in-flight download — so attach the
+  // anchor, click it, and revoke well after the browser has picked the blob up.
   a.style.display = "none";
   document.body.appendChild(a);
   a.click();
   setTimeout(() => {
     a.remove();
     URL.revokeObjectURL(url);
-  }, 0);
+  }, 10_000);
 }
 
 function buildExportMenu() {
-  exportMenu.innerHTML = "";
-  for (const fmt of EXPORT_FORMATS) {
+  exportMenu.replaceChildren();
+  const option = (id: string, label: string) => {
     const btn = document.createElement("button");
+    btn.type = "button";
     btn.className = "export-option";
-    btn.textContent = fmt.label;
-    btn.dataset.format = fmt.id;
+    btn.textContent = label;
+    btn.dataset.format = id;
     btn.setAttribute("role", "menuitem");
     exportMenu.appendChild(btn);
-  }
-  const pdfBtn = document.createElement("button");
-  pdfBtn.className = "export-option";
-  pdfBtn.textContent = "Print and Play (.pdf)";
-  pdfBtn.dataset.format = "pdf";
-  pdfBtn.setAttribute("role", "menuitem");
-  exportMenu.appendChild(pdfBtn);
+  };
+  for (const fmt of EXPORT_FORMATS) option(fmt.id, fmt.label);
+  option("pdf", "Print and Play (.pdf)");
 }
 buildExportMenu();
 
@@ -213,10 +278,19 @@ exportBtn.addEventListener("click", (e) => {
 document.addEventListener("click", (e) => {
   const target = e.target as Node;
   // `contains` rather than identity: clicking a child of the export button
-  // (e.g. the ▾ glyph if it is ever wrapped) must not close the menu the same
-  // click just opened, which would leave aria-expanded out of sync.
+  // (the caret) must not close the menu the same click just opened, which
+  // would leave aria-expanded out of sync.
   if (!exportMenu.contains(target) && !exportBtn.contains(target)) {
     closeExportMenu();
+  }
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && exportMenu.classList.contains("show")) {
+    // Close the menu, not the whole popup.
+    e.preventDefault();
+    closeExportMenu();
+    exportBtn.focus();
   }
 });
 
@@ -227,13 +301,12 @@ exportMenu.addEventListener("click", (e) => {
   closeExportMenu();
 
   if (cards.length === 0) {
-    showToast("List is empty");
+    showToast("Your list is empty", "info");
     return;
   }
 
   if (id === "pdf") {
-    const url = runtime.getURL("print/print.html");
-    tabs.create({ url });
+    createTab(runtime.getURL("print/print.html"));
     return;
   }
 
@@ -252,8 +325,9 @@ sendMessage<{ cards?: CardEntry[] }>({ type: "GET_CARDS" }).then((response) => {
 });
 
 // Listen for updates
-runtime.onMessage.addListener((msg) => {
-  if (msg.type === "CARDS_UPDATED") {
+runtime.onMessage.addListener((msg: any) => {
+  if (msg?.type === "CARDS_UPDATED" && Array.isArray(msg.cards)) {
+    broadcastsSeen++;
     cards = msg.cards;
     render();
   }
